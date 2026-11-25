@@ -113,8 +113,11 @@ jobs:
         run: |
           # ffmpeg@8: reco's ffmpeg-next 8.1 bindings target FFmpeg 8.x
           # (plain `ffmpeg` is 9.x on Homebrew now).
-          brew install ffmpeg@8 pkg-config dylibbundler
-          ff="$(brew --prefix ffmpeg@8)"
+          brew install pkg-config dylibbundler
+          # Intel runners may not have ffmpeg@8 yet; 7.x works with the same bindings.
+          if brew install ffmpeg@8; then ffv=ffmpeg@8; else brew install ffmpeg@7; ffv=ffmpeg@7; fi
+          ff="$(brew --prefix $ffv)"
+          echo "Using $ffv from $ff"
           echo "PKG_CONFIG_PATH=$ff/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "$ff/bin" >> "$GITHUB_PATH"
           # ONNX Runtime from NuGet (its GitHub release downloads are gone).
@@ -136,7 +139,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/models"
           gh release download v0.5.2 --repo reco-project/video-stitcher --pattern yolo26n.onnx --dir "$RUNNER_TEMP/models"
-          sum=$(command -v sha256sum >/dev/null && echo "sha256sum" || echo "shasum -a 256")
+          sum=$(command -v shasum >/dev/null && echo "shasum -a 256" || echo "sha256sum")
           echo "3f6e5b6c9adaaf7f033810526f12826557e92fafaffa6df2d0ed06512f5e3821  $RUNNER_TEMP/models/yolo26n.onnx" | $sum -c
           echo "MODEL_PATH=$RUNNER_TEMP/models/yolo26n.onnx" >> "$GITHUB_ENV"
 
