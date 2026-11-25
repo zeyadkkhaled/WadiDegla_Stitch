@@ -11,6 +11,10 @@
 //! * [`project`]: match and venue files.
 //! * [`media`]: ffmpeg / ffprobe helpers.
 
+/// reco crates, re-exported so the app needs no direct engine dependency.
+pub use reco_core;
+pub use reco_io;
+
 pub mod calibrate;
 pub mod export;
 pub mod lens;
@@ -18,6 +22,7 @@ pub mod media;
 pub mod prepare;
 pub mod preview;
 pub mod project;
+pub mod report;
 pub mod suggest;
 pub mod sync;
 pub mod view;

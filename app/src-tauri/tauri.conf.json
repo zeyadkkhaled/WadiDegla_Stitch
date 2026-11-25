@@ -1,0 +1,80 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Panorama Studio",
+  "version": "0.1.0",
+  "identifier": "studio.panorama.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Panorama Studio",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 1100,
+        "minHeight": 700,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost",
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "**"
+        ]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis",
+      "dmg",
+      "app"
+    ],
+    "createUpdaterArtifacts": true,
+    "publisher": "Panorama Studio",
+    "copyright": "AGPL-3.0-only. Built on reco (reco-project/video-stitcher).",
+    "category": "Video",
+    "shortDescription": "Stitch two phone recordings into one full-pitch video",
+    "longDescription": "Panorama Studio turns a left-half and a right-half phone recording of a football match into one clean full-pitch video, offline on your computer.",
+    "license": "AGPL-3.0-only",
+    "licenseFile": "../../LICENSE",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "resources/*": "resources/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY0QTU2OEVDODYyOEJFNTAKUldSUXZpaUc3R2lsOUxaMEk3QjNzSG9xNFREZWFSRHFZR1d3STRjcEN6SERsTkZQNGFyOEFMcG4K",
+      "endpoints": [
+        "https://github.com/zeyadkkhaled/WadiDegla_Stitch/releases/download/updater/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

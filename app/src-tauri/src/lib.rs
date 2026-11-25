@@ -1,0 +1,1186 @@
+//! Panorama Studio desktop backend (Tauri v2).
+//!
+//! All heavy work calls `panorama-core` (and through it reco) as libraries on
+//! background threads; the UI only sends commands and listens to events.
+
+mod jobs;
+mod preview_worker;
+mod settings;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use panorama_core::export::{ExportRequest, QualityPreset, Segment, ViewMode};
+use panorama_core::lens::{self, LensCandidate, LensChoice};
+use panorama_core::preview::Pose;
+use panorama_core::project::{ExportRecord, Library, MatchProject, Venue, now, slug};
+use panorama_core::reco_core::calibration::{FieldRoi, MatchCalibration};
+use panorama_core::sync::Timeline;
+use panorama_core::{calibrate, export, media, prepare, suggest, sync, view};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_notification::NotificationExt;
+
+use jobs::Queue;
+use preview_worker::{OpenSpec, PreviewWorker};
+use settings::Settings;
+
+/// Shared app state.
+pub struct AppState {
+    settings: Mutex<Settings>,
+    settings_path: PathBuf,
+    log_dir: PathBuf,
+    queue: Arc<Queue>,
+    preview: PreviewWorker,
+}
+
+impl AppState {
+    fn library(&self) -> anyhow::Result<Library> {
+        Library::open(self.settings.lock().unwrap().library_dir.clone())
+    }
+}
+
+type CmdResult<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    format!("{e:#}")
+}
+
+/// Turn an engine error into a sentence a non-technical user can act on.
+pub fn friendly_error(e: &anyhow::Error) -> String {
+    let s = format!("{e:#}").to_lowercase();
+    if s.contains("no space") || s.contains("disk full") || s.contains("os error 112") {
+        "The disk is full. Free some space or choose another output folder in Settings.".into()
+    } else if s.contains("not found") && s.contains("file") {
+        "A video file could not be found. Was it moved, renamed or on a disconnected drive?".into()
+    } else if s.contains("ffmpeg") && (s.contains("could not start") || s.contains("program not found")) {
+        "The video tools that come with the app are missing. Please reinstall Panorama Studio.".into()
+    } else if s.contains("graphics card") || s.contains("gpu") || s.contains("adapter") {
+        "The graphics card could not be used. Update the graphics driver and try again.".into()
+    } else if s.contains("calibration failed") || s.contains("no frames") || s.contains("matches") {
+        "The two videos could not be lined up. Check that both cameras see the middle of the pitch, and try another lens profile.".into()
+    } else if s.contains("audio") || s.contains("soundtrack") {
+        "The cameras could not be synced by sound. Set the offset by hand on the Sync step.".into()
+    } else if s.contains("different formats") {
+        "Some of the videos for one side come from different cameras or settings. Pick only the files from one phone per side.".into()
+    } else if s.contains("model") && s.contains("ai") {
+        "The AI model file is missing, so the Broadcast view cannot be made. Reinstall the app or export Full pitch only.".into()
+    } else {
+        "Something went wrong while processing the video. Use \"Copy details\" and send them to support.".into()
+    }
+}
+
+// ---------------------------------------------------------------- settings
+
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> Settings {
+    state.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn save_settings(state: State<AppState>, settings: Settings) -> CmdResult<()> {
+    settings.save(&state.settings_path).map_err(err)?;
+    *state.settings.lock().unwrap() = settings;
+    Ok(())
+}
+
+#[tauri::command]
+fn remember_dir(state: State<AppState>, key: String, dir: String) -> CmdResult<()> {
+    let mut s = state.settings.lock().unwrap();
+    s.last_dirs.insert(key, dir);
+    s.save(&state.settings_path).map_err(err)
+}
+
+// ---------------------------------------------------------------- info
+
+#[derive(Serialize)]
+struct AppInfo {
+    version: String,
+    engine_version: String,
+    lens_profiles: usize,
+    log_dir: String,
+    library_dir: String,
+    source_url: String,
+}
+
+#[tauri::command]
+fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
+    AppInfo {
+        version: app.package_info().version.to_string(),
+        engine_version: panorama_core::VERSION.into(),
+        lens_profiles: lens::database_size(),
+        log_dir: state.log_dir.display().to_string(),
+        library_dir: state.settings.lock().unwrap().library_dir.display().to_string(),
+        source_url: "https://github.com/zeyadkkhaled/WadiDegla_Stitch".into(),
+    }
+}
+
+#[derive(Serialize)]
+struct CheckItem {
+    name: String,
+    ok: bool,
+    level: String,
+    detail: String,
+    advice: Option<String>,
+}
+
+#[tauri::command]
+async fn self_check(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Vec<CheckItem>> {
+    let (out_dir, lib_dir) = {
+        let s = state.settings.lock().unwrap();
+        (s.output_dir.clone(), s.library_dir.clone())
+    };
+    let model = model_path(&app, &state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut v = Vec::new();
+        // GPU
+        match panorama_core::reco_core::gpu::GpuContext::new_blocking() {
+            Ok(g) => v.push(CheckItem {
+                name: "Graphics card".into(),
+                ok: true,
+                level: "ok".into(),
+                detail: g.gpu_name().to_string(),
+                advice: None,
+            }),
+            Err(e) => v.push(CheckItem {
+                name: "Graphics card".into(),
+                ok: false,
+                level: "error".into(),
+                detail: e.to_string(),
+                advice: Some("Install the latest driver from your graphics card maker (NVIDIA, AMD or Intel) and restart.".into()),
+            }),
+        }
+        // FFmpeg + encoders
+        let encs = media::available_h264_encoders();
+        let hw = encs.iter().any(|e| e != "libx264");
+        v.push(CheckItem {
+            name: "Video encoder".into(),
+            ok: !encs.is_empty(),
+            level: if encs.is_empty() {
+                "error"
+            } else if hw {
+                "ok"
+            } else {
+                "warn"
+            }
+            .into(),
+            detail: if encs.is_empty() {
+                format!("ffmpeg not usable ({})", media::tool_path("ffmpeg").display())
+            } else {
+                encs.join(", ")
+            },
+            advice: if encs.is_empty() {
+                Some("Reinstall Panorama Studio.".into())
+            } else if !hw {
+                Some("No hardware video encoder found - exports will work but slowly. Update the graphics driver.".into())
+            } else {
+                None
+            },
+        });
+        // Disk space
+        for (label, dir) in [("Output folder", &out_dir), ("Library folder", &lib_dir)] {
+            let free = media::free_space_bytes(dir);
+            let gb = free.map(|b| b as f64 / 1e9);
+            let low = gb.is_some_and(|g| g < 30.0);
+            v.push(CheckItem {
+                name: format!("Free space ({label})"),
+                ok: !low,
+                level: if low { "warn" } else { "ok" }.into(),
+                detail: match gb {
+                    Some(g) => format!("{g:.0} GB free on {}", dir.display()),
+                    None => format!("unknown for {}", dir.display()),
+                },
+                advice: low.then(|| {
+                    "A full match needs 30 GB or more while processing. Free space or choose a bigger drive in Settings.".into()
+                }),
+            });
+        }
+        // AI model
+        let ok = model.as_ref().is_some_and(|m| m.is_file());
+        v.push(CheckItem {
+            name: "AI model (Broadcast view)".into(),
+            ok,
+            level: if ok { "ok" } else { "warn" }.into(),
+            detail: model.map(|m| m.display().to_string()).unwrap_or_else(|| "not found".into()),
+            advice: (!ok).then(|| "Broadcast view is unavailable; Full pitch works. Reinstall to restore the model.".into()),
+        });
+        Ok(v)
+    })
+    .await
+    .map_err(err)?
+}
+
+fn model_path(app: &AppHandle, state: &AppState) -> Option<PathBuf> {
+    if let Some(p) = state.settings.lock().unwrap().model_path.clone()
+        && p.is_file()
+    {
+        return Some(p);
+    }
+    let mut cands = Vec::new();
+    if let Ok(r) = app.path().resource_dir() {
+        cands.push(r.join("resources").join("yolo26n.onnx"));
+        cands.push(r.join("yolo26n.onnx"));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(d) = exe.parent()
+    {
+        cands.push(d.join("yolo26n.onnx"));
+        cands.push(d.join("resources").join("yolo26n.onnx"));
+    }
+    if let Ok(dev) = std::env::var("PANO_MODEL") {
+        cands.insert(0, PathBuf::from(dev));
+    }
+    cands.into_iter().find(|p| p.is_file())
+}
+
+// ---------------------------------------------------------------- matches
+
+#[tauri::command]
+fn list_matches(state: State<AppState>) -> CmdResult<Vec<MatchProject>> {
+    Ok(state.library().map_err(err)?.list_matches())
+}
+
+#[tauri::command]
+fn get_match(state: State<AppState>, id: String) -> CmdResult<MatchProject> {
+    state.library().map_err(err)?.load_match(&id).map_err(err)
+}
+
+#[tauri::command]
+fn save_match(state: State<AppState>, project: MatchProject) -> CmdResult<()> {
+    let mut p = project;
+    p.updated = now();
+    state.library().map_err(err)?.save_match(&p).map_err(err)
+}
+
+#[derive(Deserialize)]
+struct NewMatch {
+    name: String,
+    date: String,
+    home: String,
+    away: String,
+    left_files: Vec<PathBuf>,
+    right_files: Vec<PathBuf>,
+}
+
+#[tauri::command]
+fn create_match(state: State<AppState>, m: NewMatch) -> CmdResult<String> {
+    if m.left_files.is_empty() || m.right_files.is_empty() {
+        return Err("Add at least one video for each side.".into());
+    }
+    let lib = state.library().map_err(err)?;
+    let name = if m.name.trim().is_empty() {
+        format!("{} vs {}", m.home.trim(), m.away.trim())
+    } else {
+        m.name.trim().to_string()
+    };
+    let id = lib.new_match_id(&name, &m.date);
+    let p = MatchProject {
+        id: id.clone(),
+        name,
+        date: m.date,
+        home: m.home,
+        away: m.away,
+        left_files: m.left_files,
+        right_files: m.right_files,
+        created: now(),
+        updated: now(),
+        ..Default::default()
+    };
+    lib.save_match(&p).map_err(err)?;
+    Ok(id)
+}
+
+#[tauri::command]
+fn delete_match(state: State<AppState>, id: String, delete_exports: bool) -> CmdResult<()> {
+    state.preview.close();
+    let lib = state.library().map_err(err)?;
+    if delete_exports && let Ok(m) = lib.load_match(&id) {
+        for e in m.exports {
+            let _ = std::fs::remove_file(e.path);
+        }
+    }
+    lib.delete_match(&id).map_err(err)
+}
+
+#[tauri::command]
+async fn probe_files(files: Vec<PathBuf>) -> CmdResult<Vec<media::VideoInfo>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ordered = prepare::order_files(&files).map_err(err)?;
+        Ok(ordered.into_iter().map(|(_, i)| i).collect())
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Prepare + sync + suggestion as one background job.
+#[tauri::command]
+fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResult<u64> {
+    let lib = state.library().map_err(err)?;
+    let m = lib.load_match(&id).map_err(err)?;
+    let encoder = {
+        let s = state.settings.lock().unwrap();
+        (!s.encoder.is_empty()).then(|| s.encoder.clone())
+    };
+    let title = format!("Preparing videos - {}", m.name);
+    let job_id = state.queue.push(
+        &app,
+        &id,
+        "prepare",
+        &title,
+        Box::new(move |rep| {
+            let mut m = lib.load_match(&m.id)?;
+            let work = lib.match_dir(&m.id).join("work");
+            rep.update(0.01, "Checking videos", None, None);
+            let pair = prepare::prepare_pair(
+                &m.left_files,
+                &m.right_files,
+                &prepare::PrepareOptions {
+                    work_dir: work,
+                    encoder,
+                },
+                &rep.cancel,
+                |p| rep.update(0.02 + 0.68 * p.fraction, &p.stage, None, None),
+            )?;
+            let fps = pair.target.fps();
+            m.prepared = Some(pair.clone());
+            m.updated = now();
+            lib.save_match(&m)?;
+
+            rep.update(0.72, "Syncing cameras by sound", None, None);
+            let s = sync::analyse(&pair.left.path, &pair.right.path, fps)?;
+            m.sync = Some(s.clone());
+            m.sync_override = None;
+            lib.save_match(&m)?;
+
+            rep.update(0.8, "Looking for kick-off and final whistle", None, None);
+            let tl = Timeline {
+                offset_frames: s.offset_frames,
+                fps,
+                left_duration: pair.left.info.duration,
+                right_duration: pair.right.info.duration,
+            };
+            let sug = suggest::suggest(&pair.left.path, &pair.right.path, &tl, &rep.cancel)?;
+            m.segments = match sug.half_time {
+                Some((a, b)) => vec![
+                    Segment { start: sug.start, end: a },
+                    Segment { start: b, end: sug.end },
+                ],
+                None => vec![Segment {
+                    start: sug.start,
+                    end: sug.end,
+                }],
+            };
+            m.suggestion = Some(sug);
+            // Thumbnail from the left camera, middle of the match.
+            let thumb = lib.match_dir(&m.id).join("thumb.jpg");
+            if let Ok(img) = media::grab_frame(&pair.left.path, tl.to_left(tl.duration() / 2.0), 480) {
+                let _ = img.save(&thumb);
+                m.thumbnail = Some(thumb);
+            }
+            m.updated = now();
+            lib.save_match(&m)?;
+            Ok(())
+        }),
+    );
+    Ok(job_id)
+}
+
+#[tauri::command]
+fn set_sync_override(state: State<AppState>, id: String, frames: Option<i64>) -> CmdResult<MatchProject> {
+    let lib = state.library().map_err(err)?;
+    let mut m = lib.load_match(&id).map_err(err)?;
+    m.sync_override = frames;
+    m.updated = now();
+    lib.save_match(&m).map_err(err)?;
+    Ok(m)
+}
+
+fn timeline_of(m: &MatchProject) -> anyhow::Result<(Timeline, PathBuf, PathBuf)> {
+    let p = m
+        .prepared
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("videos are not prepared yet"))?;
+    Ok((
+        Timeline {
+            offset_frames: m.sync_offset(),
+            fps: p.target.fps(),
+            left_duration: p.left.info.duration,
+            right_duration: p.right.info.duration,
+        },
+        p.left.path.clone(),
+        p.right.path.clone(),
+    ))
+}
+
+#[derive(Serialize)]
+struct CameraFrames {
+    left: String,
+    right: String,
+    duration: f64,
+}
+
+/// Left and right camera frames at timeline time `t` (sync check, outline drawing).
+#[tauri::command]
+async fn camera_frames(state: State<'_, AppState>, id: String, t: f64, width: u32) -> CmdResult<CameraFrames> {
+    let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
+    let (tl, l, r) = timeline_of(&m).map_err(err)?;
+    let spec = OpenSpec {
+        key: format!("{id}:raw"),
+        left: l,
+        right: r,
+        timeline: tl,
+        calibration: None,
+        size: (16, 16),
+    };
+    let (left, right) = state.preview.cameras(spec, t.clamp(0.0, tl.duration()), width).map_err(err)?;
+    Ok(CameraFrames {
+        left,
+        right,
+        duration: tl.duration(),
+    })
+}
+
+#[derive(Deserialize)]
+struct PreviewReq {
+    id: String,
+    t: Option<f64>,
+    step: Option<f64>,
+    /// "full" (full-pitch view) or "wide" (reco default 16:9 view).
+    view: String,
+    width: u32,
+    /// Venue to use instead of the match's (venue setup step).
+    venue: Option<Venue>,
+}
+
+#[derive(Serialize)]
+struct PreviewFrame {
+    image: String,
+    t: f64,
+    duration: f64,
+}
+
+/// Stitched preview frame (JPEG data URL).
+#[tauri::command]
+async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResult<PreviewFrame> {
+    let lib = state.library().map_err(err)?;
+    let m = lib.load_match(&req.id).map_err(err)?;
+    let (tl, l, r) = timeline_of(&m).map_err(err)?;
+    let venue = match req.venue {
+        Some(v) => v,
+        None => {
+            let vid = m.venue_id.clone().ok_or("Set up the venue first.")?;
+            lib.load_venue(&vid).map_err(err)?
+        }
+    };
+    let cal = venue.calibration.clone().ok_or("The venue is not calibrated yet.")?;
+    let (pose, size) = if req.view == "full" {
+        let v = venue
+            .view_for(3840, 1080)
+            .or_else(|| venue.full_pitch_views.first().map(|(_, v)| *v))
+            .ok_or("The full-pitch view is not computed yet.")?;
+        let w = req.width.max(320) & !3;
+        let h = ((w as f32 / v.aspect).round() as u32).max(2) & !1;
+        (
+            Pose {
+                yaw: v.yaw,
+                pitch: v.pitch,
+                fov: v.fov,
+            },
+            (w, h),
+        )
+    } else {
+        let w = req.width.max(320) & !3;
+        (
+            Pose {
+                yaw: 0.0,
+                pitch: 0.0,
+                fov: 75.0,
+            },
+            (w, (w * 9 / 16) & !1),
+        )
+    };
+    let spec = OpenSpec {
+        key: format!("{}:stitched", req.id),
+        left: l,
+        right: r,
+        timeline: tl,
+        calibration: Some(cal),
+        size,
+    };
+    let t = req.t.map(|t| t.clamp(0.0, (tl.duration() - 0.1).max(0.0)));
+    let (image, t) = state.preview.stitched(spec, t, req.step, pose).map_err(err)?;
+    Ok(PreviewFrame {
+        image,
+        t,
+        duration: tl.duration(),
+    })
+}
+
+// ---------------------------------------------------------------- lenses & venues
+
+#[tauri::command]
+fn lens_search(query: String, width: u32, height: u32) -> Vec<LensCandidate> {
+    if query.trim().is_empty() {
+        return lens::ranked_for_model("iPhone 13", width.max(1), height.max(1))
+            .into_iter()
+            .take(30)
+            .collect();
+    }
+    lens::search(&query, width, height)
+}
+
+#[tauri::command]
+fn lens_default(model: Option<String>, width: u32, height: u32) -> Option<LensChoice> {
+    lens::preset_for_model(model.as_deref().unwrap_or("iPhone 13"), width, height)
+        .or_else(|| lens::default_preset(width, height))
+}
+
+#[tauri::command]
+fn lens_choose(candidate: LensCandidate, width: u32, height: u32) -> CmdResult<LensChoice> {
+    let p = lens::load(&candidate).map_err(err)?;
+    Ok(LensChoice {
+        params: lens::scale_to(&p, width, height),
+        candidate: Some(candidate),
+    })
+}
+
+#[tauri::command]
+fn list_venues(state: State<AppState>) -> CmdResult<Vec<Venue>> {
+    Ok(state.library().map_err(err)?.list_venues())
+}
+
+#[tauri::command]
+fn get_venue(state: State<AppState>, id: String) -> CmdResult<Venue> {
+    state.library().map_err(err)?.load_venue(&id).map_err(err)
+}
+
+/// Use an existing venue for a match (skips calibration).
+#[tauri::command]
+fn use_venue(state: State<AppState>, id: String, venue_id: String) -> CmdResult<MatchProject> {
+    let lib = state.library().map_err(err)?;
+    let mut m = lib.load_match(&id).map_err(err)?;
+    let v = lib.load_venue(&venue_id).map_err(err)?;
+    if let (Some(p), Some((w, h))) = (&m.prepared, v.video_size)
+        && (p.target.width, p.target.height) != (w, h)
+    {
+        return Err(format!(
+            "This venue was set up for {w}x{h} video but these videos are {}x{}. Run Auto-calibrate instead.",
+            p.target.width, p.target.height
+        ));
+    }
+    m.venue_id = Some(venue_id.clone());
+    m.updated = now();
+    lib.save_match(&m).map_err(err)?;
+    let mut s = state.settings.lock().unwrap();
+    s.last_venue = Some(venue_id);
+    let _ = s.save(&state.settings_path);
+    Ok(m)
+}
+
+#[derive(Deserialize)]
+struct CalibrateReq {
+    id: String,
+    venue_name: String,
+    venue_id: Option<String>,
+    left_lens: LensChoice,
+    right_lens: LensChoice,
+    field_roi: Option<FieldRoi>,
+}
+
+/// Auto-calibrate (background job): calibration + full-pitch view -> venue.
+#[tauri::command]
+fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) -> CmdResult<u64> {
+    let lib = state.library().map_err(err)?;
+    let m = lib.load_match(&req.id).map_err(err)?;
+    let (tl, l, r) = timeline_of(&m).map_err(err)?;
+    let settings_path = state.settings_path.clone();
+    let title = format!("Calibrating - {}", req.venue_name);
+    let id = req.id.clone();
+    let job = state.queue.push(
+        &app,
+        &id,
+        "calibrate",
+        &title,
+        Box::new(move |rep| {
+            rep.update(0.05, "Matching the two cameras", None, None);
+            // Sample frames inside the suggested match window when known
+            // (avoids moments when the phones were still being set up).
+            let (skip_start, skip_end) = m
+                .suggestion
+                .as_ref()
+                .map(|s| (s.start, (tl.duration() - s.end).max(0.0)))
+                .unwrap_or((0.0, 0.0));
+            let mut req2 = calibrate::CalibrateRequest {
+                left: l.clone(),
+                right: r.clone(),
+                left_lens: req.left_lens.params.clone(),
+                right_lens: req.right_lens.params.clone(),
+                sync_offset_frames: tl.offset_frames,
+                num_frames: 8,
+                skip_start_secs: tl.to_left(skip_start),
+                skip_end_secs: skip_end,
+                field_roi: req.field_roi.clone(),
+            };
+            let out = match calibrate::calibrate(&req2) {
+                Ok(o) => o,
+                Err(e) => {
+                    log::warn!("calibration in match window failed ({e:#}); retrying over whole video");
+                    req2.skip_start_secs = 0.0;
+                    req2.skip_end_secs = 0.0;
+                    calibrate::calibrate(&req2)?
+                }
+            };
+            if rep.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                anyhow::bail!("cancelled");
+            }
+            rep.update(0.6, "Finding the full-pitch view", None, None);
+            let p = m.prepared.as_ref().expect("prepared");
+            let mut venue = Venue {
+                id: req.venue_id.clone().unwrap_or_else(|| slug(&req.venue_name)),
+                name: req.venue_name.clone(),
+                left_lens: Some(req.left_lens.clone()),
+                right_lens: Some(req.right_lens.clone()),
+                calibration: Some(out.calibration.clone()),
+                field_roi: req.field_roi.clone(),
+                full_pitch_views: Vec::new(),
+                video_size: Some((p.target.width, p.target.height)),
+                updated: now(),
+            };
+            for (i, (w, h)) in [(3840u32, 1080u32), (1920, 1080)].into_iter().enumerate() {
+                let v = view::solve_full_pitch(
+                    &out.calibration,
+                    p.target.width,
+                    p.target.height,
+                    &view::SolveOptions {
+                        aspect: w as f32 / h as f32,
+                        field_roi: req.field_roi.clone(),
+                        ..Default::default()
+                    },
+                )?;
+                venue.set_view(w, h, v);
+                rep.update(0.6 + 0.2 * (i + 1) as f64, "Finding the full-pitch view", None, None);
+            }
+            let lib = Library::open(lib.root.clone())?;
+            lib.save_venue(&venue)?;
+            let mut m = lib.load_match(&id)?;
+            m.venue_id = Some(venue.id.clone());
+            m.updated = now();
+            lib.save_match(&m)?;
+            let mut s = Settings::load(&settings_path);
+            s.last_venue = Some(venue.id.clone());
+            let _ = s.save(&settings_path);
+            log::info!(
+                "calibrated venue {}: confidence {:.2}, {} matches",
+                venue.id,
+                out.confidence,
+                out.total_matches
+            );
+            Ok(())
+        }),
+    );
+    Ok(job)
+}
+
+#[tauri::command]
+fn save_venue_roi(state: State<AppState>, venue_id: String, field_roi: Option<FieldRoi>) -> CmdResult<Venue> {
+    let lib = state.library().map_err(err)?;
+    let mut v = lib.load_venue(&venue_id).map_err(err)?;
+    v.field_roi = field_roi.clone();
+    if let Some(c) = v.calibration.as_mut() {
+        c.field_roi = field_roi;
+    }
+    v.updated = now();
+    lib.save_venue(&v).map_err(err)?;
+    Ok(v)
+}
+
+/// Thumbnails for the trim timeline (stitched full-pitch view when available).
+#[tauri::command]
+async fn timeline_thumbnails(state: State<'_, AppState>, id: String, count: u32) -> CmdResult<Vec<PreviewFrame>> {
+    let mut out = Vec::new();
+    let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
+    let (tl, _, _) = timeline_of(&m).map_err(err)?;
+    let n = count.clamp(2, 60);
+    for i in 0..n {
+        let t = tl.duration() * (i as f64 + 0.5) / n as f64;
+        let f = stitched_frame(
+            state.clone(),
+            PreviewReq {
+                id: id.clone(),
+                t: Some(t),
+                step: None,
+                view: "full".into(),
+                width: 320,
+                venue: None,
+            },
+        )
+        .await?;
+        out.push(f);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn set_segments(state: State<AppState>, id: String, segments: Vec<Segment>) -> CmdResult<MatchProject> {
+    let lib = state.library().map_err(err)?;
+    let mut m = lib.load_match(&id).map_err(err)?;
+    for s in &segments {
+        if s.end <= s.start {
+            return Err("Each part must end after it starts.".into());
+        }
+    }
+    m.segments = segments;
+    m.updated = now();
+    lib.save_match(&m).map_err(err)?;
+    Ok(m)
+}
+
+// ---------------------------------------------------------------- export
+
+#[derive(Deserialize)]
+struct ExportOpts {
+    id: String,
+    full_pitch: bool,
+    broadcast: bool,
+    full_size: (u32, u32),
+    broadcast_size: (u32, u32),
+    quality: String,
+    /// Draft: only the first N seconds of each part (quick check).
+    preview_secs: Option<f64>,
+}
+
+#[tauri::command]
+fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> CmdResult<Vec<u64>> {
+    let lib = state.library().map_err(err)?;
+    let m = lib.load_match(&opts.id).map_err(err)?;
+    let (tl, l, r) = timeline_of(&m).map_err(err)?;
+    let vid = m.venue_id.clone().ok_or("Set up the venue first.")?;
+    let venue = lib.load_venue(&vid).map_err(err)?;
+    let mut cal = venue.calibration.clone().ok_or("The venue is not calibrated yet.")?;
+    cal.sync_offset = tl.offset_frames;
+    if cal.field_roi.is_none() {
+        cal.field_roi = venue.field_roi.clone();
+    }
+    let (out_dir, encoder) = {
+        let s = state.settings.lock().unwrap();
+        (s.output_dir.clone(), (!s.encoder.is_empty()).then(|| s.encoder.clone()))
+    };
+    let quality = match opts.quality.as_str() {
+        "draft" => QualityPreset::Draft,
+        "high" => QualityPreset::High,
+        _ => QualityPreset::Standard,
+    };
+    let model = model_path(&app, &state);
+    if opts.broadcast && model.is_none() {
+        return Err("The AI model file is missing, so the Broadcast view is not available.".into());
+    }
+    let mut segments = if m.segments.is_empty() {
+        vec![Segment {
+            start: 0.0,
+            end: tl.duration(),
+        }]
+    } else {
+        m.segments.clone()
+    };
+    if let Some(p) = opts.preview_secs {
+        for s in &mut segments {
+            s.end = s.end.min(s.start + p);
+        }
+    }
+    let base = sanitize_filename(&format!(
+        "{} {}",
+        m.date,
+        if m.home.is_empty() { m.name.clone() } else { format!("{} vs {}", m.home, m.away) }
+    ));
+    let mut ids = Vec::new();
+    let mut modes = Vec::new();
+    if opts.full_pitch {
+        modes.push(ViewMode::FullPitch);
+    }
+    if opts.broadcast {
+        modes.push(ViewMode::Broadcast);
+    }
+    if modes.is_empty() {
+        return Err("Choose at least one view to export.".into());
+    }
+    for mode in modes {
+        let (w, h) = if mode == ViewMode::FullPitch { opts.full_size } else { opts.broadcast_size };
+        let label = if mode == ViewMode::FullPitch { "Full pitch" } else { "Broadcast" };
+        let suffix = if opts.preview_secs.is_some() { " (preview)" } else { "" };
+        let output = unique_path(&out_dir.join(format!("{base} - {label}{suffix}.mp4")));
+        // Letterbox 16:9: render the 32:9 view and pad.
+        let (rw, rh, pad) = if mode == ViewMode::FullPitch && (w as f32 / h as f32) < 2.5 {
+            (w, (w * 1080 / 3840) & !1, Some((w, h)))
+        } else {
+            (w, h, None)
+        };
+        let full_pitch = if mode == ViewMode::FullPitch {
+            Some(match venue.view_for(rw, rh).or_else(|| venue.view_for(3840, 1080)) {
+                Some(v) if (v.aspect - rw as f32 / rh as f32).abs() < 0.01 => v,
+                _ => {
+                    let p = m.prepared.as_ref().expect("prepared");
+                    view::solve_full_pitch(
+                        &cal,
+                        p.target.width,
+                        p.target.height,
+                        &view::SolveOptions {
+                            aspect: rw as f32 / rh as f32,
+                            field_roi: cal.field_roi.clone(),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(err)?
+                }
+            })
+        } else {
+            None
+        };
+        let req = ExportRequest {
+            left: l.clone(),
+            right: r.clone(),
+            calibration: cal.clone(),
+            sync_offset: Some(tl.offset_frames),
+            mode,
+            width: rw,
+            height: rh,
+            quality,
+            encoder: encoder.clone(),
+            segments: segments.clone(),
+            output: output.clone(),
+            full_pitch,
+            model: model.clone(),
+            max_frames: None,
+            pad_to: pad,
+        };
+        let lib2 = Library::open(lib.root.clone()).map_err(err)?;
+        let mid = m.id.clone();
+        let title = format!("{label} - {}", m.name);
+        let label_s = label.to_string();
+        let mode_s = if mode == ViewMode::FullPitch { "full_pitch" } else { "broadcast" }.to_string();
+        ids.push(state.queue.push(
+            &app,
+            &m.id,
+            "export",
+            &title,
+            Box::new(move |rep| {
+                std::fs::create_dir_all(req.output.parent().unwrap_or(Path::new(".")))?;
+                if let Some(free) = media::free_space_bytes(&req.output)
+                    && free < 2_000_000_000
+                {
+                    anyhow::bail!("No space left on the output drive (less than 2 GB free).");
+                }
+                let rep2 = rep.clone();
+                let res = export::run_export(&req, rep.cancel.clone(), move |p| {
+                    let frac = if p.frames_total > 0 { p.frames_done as f64 / p.frames_total as f64 } else { 0.0 };
+                    rep2.update(frac.min(0.995), &p.stage, Some(p.fps).filter(|f| *f > 0.0), Some(p.eta_secs).filter(|e| *e > 0.0));
+                })?;
+                rep.add_output(&res.output.display().to_string());
+                let mut m = lib2.load_match(&mid)?;
+                m.exports.push(ExportRecord {
+                    path: res.output.clone(),
+                    mode: mode_s.clone(),
+                    width: w,
+                    height: h,
+                    finished: now(),
+                    elapsed_secs: res.elapsed_secs,
+                });
+                m.updated = now();
+                lib2.save_match(&m)?;
+                let _ = rep
+                    .app()
+                    .notification()
+                    .builder()
+                    .title("Export finished")
+                    .body(format!("{label_s} video for {} is ready.", m.name))
+                    .show();
+                log::info!(
+                    "export done: {} ({} frames, {:.1} fps, {})",
+                    res.output.display(),
+                    res.frames,
+                    res.fps,
+                    res.encoder
+                );
+                Ok(())
+            }),
+        ));
+    }
+    Ok(ids)
+}
+
+fn sanitize_filename(s: &str) -> String {
+    s.chars()
+        .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '-' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn unique_path(p: &Path) -> PathBuf {
+    if !p.exists() {
+        return p.to_path_buf();
+    }
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = p.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    for i in 2.. {
+        let c = p.with_file_name(format!("{stem} ({i}).{ext}"));
+        if !c.exists() {
+            return c;
+        }
+    }
+    unreachable!()
+}
+
+#[tauri::command]
+fn list_jobs(state: State<AppState>) -> Vec<jobs::JobInfo> {
+    state.queue.list()
+}
+
+#[tauri::command]
+fn cancel_job(app: AppHandle, state: State<AppState>, id: u64) {
+    state.queue.cancel(&app, id);
+}
+
+#[tauri::command]
+fn clear_finished_jobs(state: State<AppState>) {
+    state.queue.clear_finished();
+}
+
+#[tauri::command]
+fn jobs_busy(state: State<AppState>) -> bool {
+    state.queue.busy()
+}
+
+// ---------------------------------------------------------------- diagnostics
+
+/// Zip logs, settings and match files (no videos) for support.
+#[tauri::command]
+fn export_diagnostics(state: State<AppState>, dest: PathBuf) -> CmdResult<String> {
+    use std::io::Write;
+    let f = std::fs::File::create(&dest).map_err(err)?;
+    let mut z = zip::ZipWriter::new(f);
+    let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut add = |name: &str, bytes: &[u8]| -> anyhow::Result<()> {
+        z.start_file(name, opt)?;
+        z.write_all(bytes)?;
+        Ok(())
+    };
+    let info = format!(
+        "Panorama Studio {}\nOS: {} {}\nTime: {}\n",
+        panorama_core::VERSION,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        now()
+    );
+    add("info.txt", info.as_bytes()).map_err(err)?;
+    if let Ok(s) = std::fs::read(&state.settings_path) {
+        add("settings.json", &s).map_err(err)?;
+    }
+    if let Ok(rd) = std::fs::read_dir(&state.log_dir) {
+        for e in rd.flatten() {
+            if let Ok(b) = std::fs::read(e.path()) {
+                add(&format!("logs/{}", e.file_name().to_string_lossy()), &b).map_err(err)?;
+            }
+        }
+    }
+    if let Ok(lib) = state.library() {
+        for m in lib.list_matches() {
+            if let Ok(b) = serde_json::to_vec_pretty(&m) {
+                add(&format!("matches/{}.json", m.id), &b).map_err(err)?;
+            }
+        }
+        for v in lib.list_venues() {
+            if let Ok(b) = serde_json::to_vec_pretty(&v) {
+                add(&format!("venues/{}.json", v.id), &b).map_err(err)?;
+            }
+        }
+    }
+    let jobs = serde_json::to_vec_pretty(&state.queue.list()).unwrap_or_default();
+    add("jobs.json", &jobs).map_err(err)?;
+    z.finish().map_err(err)?;
+    Ok(dest.display().to_string())
+}
+
+#[derive(Serialize)]
+struct UpdateEndpoint {
+    url: String,
+}
+
+/// Updater endpoint for the chosen channel.
+#[tauri::command]
+fn update_endpoint(state: State<AppState>) -> UpdateEndpoint {
+    let ch = state.settings.lock().unwrap().update_channel.clone();
+    UpdateEndpoint {
+        url: updater_url(&ch),
+    }
+}
+
+fn updater_url(channel: &str) -> String {
+    let repo = "https://github.com/zeyadkkhaled/WadiDegla_Stitch/releases/download/updater";
+    if channel == "beta" {
+        format!("{repo}/latest-beta.json")
+    } else {
+        format!("{repo}/latest.json")
+    }
+}
+
+#[derive(Serialize)]
+struct UpdateInfo {
+    available: bool,
+    version: Option<String>,
+    notes: Option<String>,
+    date: Option<String>,
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle, state: State<'_, AppState>) -> CmdResult<UpdateInfo> {
+    use tauri_plugin_updater::UpdaterExt;
+    let ch = state.settings.lock().unwrap().update_channel.clone();
+    let url = updater_url(&ch).parse().map_err(err)?;
+    let up = app
+        .updater_builder()
+        .endpoints(vec![url])
+        .map_err(err)?
+        .build()
+        .map_err(err)?;
+    match up.check().await.map_err(err)? {
+        Some(u) => Ok(UpdateInfo {
+            available: true,
+            version: Some(u.version.clone()),
+            notes: u.body.clone(),
+            date: u.date.map(|d| d.to_string()),
+        }),
+        None => Ok(UpdateInfo {
+            available: false,
+            version: None,
+            notes: None,
+            date: None,
+        }),
+    }
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    use tauri_plugin_updater::UpdaterExt;
+    if state.queue.busy() {
+        return Err("Wait for running jobs to finish before updating.".into());
+    }
+    let ch = state.settings.lock().unwrap().update_channel.clone();
+    let url = updater_url(&ch).parse().map_err(err)?;
+    let up = app
+        .updater_builder()
+        .endpoints(vec![url])
+        .map_err(err)?
+        .build()
+        .map_err(err)?;
+    let Some(u) = up.check().await.map_err(err)? else {
+        return Ok(());
+    };
+    u.download_and_install(|_, _| {}, || {}).await.map_err(err)?;
+    app.restart();
+}
+
+// ---------------------------------------------------------------- setup
+
+fn init_logging(dir: &Path) {
+    let _ = std::fs::create_dir_all(dir);
+    let file = tracing_appender::rolling::daily(dir, "panorama-studio.log");
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,wgpu=warn,naga=warn,ort=warn")),
+        )
+        .with_ansi(false)
+        .with_writer(file)
+        .try_init();
+}
+
+/// Entry point.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .setup(|app| {
+            let cfg = app.path().app_config_dir()?;
+            let logs = app.path().app_log_dir()?;
+            init_logging(&logs);
+            // Bundled ffmpeg/ffprobe live next to the exe or in resources/.
+            if std::env::var_os("PANO_FFMPEG_DIR").is_none()
+                && let Ok(res) = app.path().resource_dir()
+            {
+                for d in [res.join("resources"), res.clone()] {
+                    let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+                    if d.join(exe).is_file() {
+                        // SAFETY: single-threaded setup.
+                        unsafe { std::env::set_var("PANO_FFMPEG_DIR", &d) };
+                        break;
+                    }
+                }
+            }
+            media::export_tool_dir_to_path();
+            let settings_path = cfg.join("settings.json");
+            let settings = Settings::load(&settings_path);
+            let _ = std::fs::create_dir_all(&settings.library_dir);
+            log::info!(
+                "Panorama Studio {} starting; library {}",
+                app.package_info().version,
+                settings.library_dir.display()
+            );
+            let queue = Queue::start(app.handle().clone());
+            app.manage(AppState {
+                settings: Mutex::new(settings),
+                settings_path,
+                log_dir: logs,
+                queue,
+                preview: PreviewWorker::start(),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            remember_dir,
+            app_info,
+            self_check,
+            list_matches,
+            get_match,
+            save_match,
+            create_match,
+            delete_match,
+            probe_files,
+            start_analysis,
+            set_sync_override,
+            camera_frames,
+            stitched_frame,
+            lens_search,
+            lens_default,
+            lens_choose,
+            list_venues,
+            get_venue,
+            use_venue,
+            start_calibration,
+            save_venue_roi,
+            timeline_thumbnails,
+            set_segments,
+            start_export,
+            list_jobs,
+            cancel_job,
+            clear_finished_jobs,
+            jobs_busy,
+            export_diagnostics,
+            update_endpoint,
+            check_update,
+            install_update,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Panorama Studio");
+}

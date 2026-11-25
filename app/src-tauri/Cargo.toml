@@ -1,0 +1,42 @@
+[package]
+name = "panorama-studio"
+version = "0.1.0"
+description = "Panorama Studio - stitch two phone recordings into one full-pitch video"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "panorama_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+default = ["ort"]
+ort = ["panorama-core/ort"]
+# Release builds: ONNX Runtime loaded from the app folder (DirectML on Windows).
+load-dynamic = ["panorama-core/load-dynamic", "panorama-core/directml"]
+
+[dependencies]
+panorama-core = { path = "../../core-ext", default-features = false }
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+log = "0.4"
+base64 = "0.22"
+dirs = "6"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "tracing-log", "fmt"] }
+tracing-appender = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }

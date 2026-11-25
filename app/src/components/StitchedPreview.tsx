@@ -1,0 +1,96 @@
+import { useEffect, useRef, useState } from "react";
+import { api, errText, fmtTime } from "../api";
+import { ErrorBox, Spinner } from "./ui";
+
+/**
+ * Stitched preview rendered by the engine as JPEG. Play mode asks for the
+ * next frame 0.1 s later each time (about 10 frames per second).
+ */
+export default function StitchedPreview({ id, start = 0, version = 0 }: { id: string; start?: number; version?: number }) {
+  const [view, setView] = useState<"full" | "wide">("full");
+  const [img, setImg] = useState<string | null>(null);
+  const [t, setT] = useState(start);
+  const [dur, setDur] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const playRef = useRef(false);
+
+  const load = async (time: number | null, step: number | null) => {
+    const f = await api.stitchedFrame({ id, t: time, step, view, width: view === "full" ? 1280 : 960 });
+    setImg(f.image);
+    setT(f.t);
+    setDur(f.duration);
+  };
+
+  useEffect(() => {
+    setError(null);
+    load(t, null).catch((e) => setError(errText(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, view, version]);
+
+  useEffect(() => {
+    playRef.current = playing;
+    if (!playing) return;
+    let alive = true;
+    (async () => {
+      while (alive && playRef.current) {
+        const t0 = performance.now();
+        try {
+          await load(null, 0.1);
+        } catch (e) {
+          setError(errText(e));
+          setPlaying(false);
+          break;
+        }
+        const wait = 100 - (performance.now() - t0);
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing]);
+
+  return (
+    <div>
+      <div className="mb-2 flex items-center gap-2">
+        <div className="flex rounded-lg border border-line p-0.5 text-xs">
+          {(["full", "wide"] as const).map((v) => (
+            <button
+              key={v}
+              className={`rounded-md px-3 py-1 ${view === v ? "bg-panel2 text-ink" : "text-muted"}`}
+              onClick={() => setView(v)}
+            >
+              {v === "full" ? "Full pitch" : "Raw stitch (16:9)"}
+            </button>
+          ))}
+        </div>
+        <button className="btn btn-sm" onClick={() => setPlaying((p) => !p)}>
+          {playing ? "❚❚ Pause" : "▶ Play"}
+        </button>
+        <span className="text-xs tabular-nums text-muted">
+          {fmtTime(t)} / {fmtTime(dur)}
+        </span>
+      </div>
+      <div className="flex min-h-40 items-center justify-center overflow-hidden rounded-lg bg-black">
+        {img ? <img src={img} className="block w-full" /> : <Spinner />}
+      </div>
+      <input
+        type="range"
+        className="mt-2 w-full accent-[var(--accent)]"
+        min={0}
+        max={dur || 1}
+        step={1}
+        value={t}
+        onChange={(e) => {
+          setPlaying(false);
+          const v = Number(e.target.value);
+          setT(v);
+          load(v, null).catch((er) => setError(errText(er)));
+        }}
+      />
+      {error && <ErrorBox message={error} onClose={() => setError(null)} />}
+    </div>
+  );
+}

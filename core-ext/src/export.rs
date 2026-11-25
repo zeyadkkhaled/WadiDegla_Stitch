@@ -92,6 +92,10 @@ pub struct ExportRequest {
     pub model: Option<PathBuf>,
     /// Hard frame cap (testing).
     pub max_frames: Option<u64>,
+    /// Letterbox: pad the rendered picture to this size (e.g. 1920x1080
+    /// around a 1920x540 full-pitch view). The bars are intentional.
+    #[serde(default)]
+    pub pad_to: Option<(u32, u32)>,
 }
 
 /// Progress report.
@@ -193,12 +197,14 @@ pub fn run_export(
     if let Some(dir) = req.output.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    // With letterboxing, render to a temporary file first.
+    let final_output = req.output.clone();
+    let render_output = if req.pad_to.is_some() {
+        req.output.with_extension("render.mp4")
+    } else {
+        req.output.clone()
+    };
     let mut parts: Vec<PathBuf> = Vec::new();
-    let shared = Arc::new(std::sync::Mutex::new(ExportProgress {
-        frames_total: total_frames,
-        stage: "Starting".into(),
-        ..Default::default()
-    }));
     let mut done_before = 0u64;
     let mut last: Option<reco_io::StitchResult> = None;
     let (tx, rx) = std::sync::mpsc::channel::<ExportProgress>();
@@ -210,9 +216,9 @@ pub fn run_export(
             bail!("cancelled");
         }
         let part = if segs.len() == 1 {
-            req.output.clone()
+            render_output.clone()
         } else {
-            req.output.with_extension(format!("part{}.mp4", i + 1))
+            render_output.with_extension(format!("part{}.mp4", i + 1))
         };
         let stage = if segs.len() > 1 {
             format!("Rendering part {} of {}", i + 1, segs.len())
@@ -245,10 +251,7 @@ pub fn run_export(
             .context("start export thread")?;
         loop {
             match rx.recv_timeout(std::time::Duration::from_millis(250)) {
-                Ok(p) => {
-                    *shared.lock().unwrap() = p.clone();
-                    on_progress(&p);
-                }
+                Ok(p) => on_progress(&p),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if handle.is_finished() {
                         break;
@@ -281,22 +284,45 @@ pub fn run_export(
             stage: "Joining parts".into(),
             ..Default::default()
         });
-        concat_copy(&parts, &req.output, &cancel)?;
+        concat_copy(&parts, &render_output, &cancel)?;
         for p in &parts {
             let _ = std::fs::remove_file(p);
         }
     }
+    if let Some((pw, ph)) = req.pad_to {
+        on_progress(&ExportProgress {
+            frames_done: frames_written,
+            frames_total: total_frames,
+            stage: "Adding letterbox bars".into(),
+            ..Default::default()
+        });
+        let enc = media::available_h264_encoders()
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "libx264".into());
+        let mut args: Vec<OsString> = vec!["-i".into(), render_output.clone().into_os_string()];
+        args.push("-vf".into());
+        args.push(format!("pad={pw}:{ph}:(ow-iw)/2:(oh-ih)/2:color=black").into());
+        for a in media::intermediate_encoder_args(&enc) {
+            args.push(a.into());
+        }
+        args.extend(["-c:a", "copy", "-movflags", "+faststart"].map(OsString::from));
+        args.push(final_output.clone().into_os_string());
+        let secs = frames_written as f64 / fps.max(1.0);
+        media::run_ffmpeg(&args, secs, &cancel, |_| {})?;
+        let _ = std::fs::remove_file(&render_output);
+    }
     let res = last.ok_or_else(|| anyhow!("nothing was exported"))?;
     let elapsed = t0.elapsed().as_secs_f64();
     Ok(ExportResult {
-        output: req.output.clone(),
+        output: final_output.clone(),
         frames: frames_written,
         elapsed_secs: elapsed,
         fps: frames_written as f64 / elapsed.max(1e-3),
         gpu: res.gpu_name,
         encoder: res.encoder_name,
         decode_mode: res.decode_mode,
-        size_bytes: std::fs::metadata(&req.output).map(|m| m.len()).unwrap_or(0),
+        size_bytes: std::fs::metadata(&final_output).map(|m| m.len()).unwrap_or(0),
     })
 }
 
@@ -397,6 +423,37 @@ pub fn concat_copy(parts: &[PathBuf], out: &Path, cancel: &AtomicBool) -> Result
     r
 }
 
+/// Count border pixels that look like empty canvas: the pixel and the 4x4
+/// block next to it (towards the inside) are all essentially pure black.
+/// Rendered empty canvas is exactly RGB 0; real shadows in phone footage
+/// stay well above that and carry noise, so they are not counted.
+pub fn count_empty_border(img: &image::RgbImage) -> u32 {
+    let (w, h) = img.dimensions();
+    if w < 8 || h < 8 {
+        return 0;
+    }
+    let dark = |x: u32, y: u32| {
+        let p = img.get_pixel(x, y).0;
+        (p[0] as u32 + p[1] as u32 + p[2] as u32) < 15
+    };
+    let mut n = 0u32;
+    for y in 0..h {
+        for x in 0..w {
+            if !(x < 2 || y < 2 || x >= w - 2 || y >= h - 2) || !dark(x, y) {
+                continue;
+            }
+            // Block towards the frame centre.
+            let bx = if x < w / 2 { x } else { x - 3 };
+            let by = if y < h / 2 { y } else { y - 3 };
+            let all = (0..4).all(|dy| (0..4).all(|dx| dark(bx + dx, by + dy)));
+            if all {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// Check frames of an output for black borders. Returns, per sampled frame,
 /// the number of near-black pixels on the outermost 2-pixel border.
 pub fn black_border_check(video: &Path, samples: usize) -> Result<Vec<(f64, u32)>> {
@@ -405,19 +462,7 @@ pub fn black_border_check(video: &Path, samples: usize) -> Result<Vec<(f64, u32)
     for i in 0..samples.max(1) {
         let t = info.duration * (i as f64 + 0.5) / samples.max(1) as f64;
         let img = media::grab_frame(video, t, info.width.min(1920))?;
-        let (w, h) = img.dimensions();
-        let mut n = 0u32;
-        for y in 0..h {
-            for x in 0..w {
-                if x < 2 || y < 2 || x >= w - 2 || y >= h - 2 {
-                    let p = img.get_pixel(x, y).0;
-                    if (p[0] as u32 + p[1] as u32 + p[2] as u32) < 24 {
-                        n += 1;
-                    }
-                }
-            }
-        }
-        out.push((t, n));
+        out.push((t, count_empty_border(&img)));
     }
     Ok(out)
 }

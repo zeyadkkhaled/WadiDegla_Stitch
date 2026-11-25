@@ -264,52 +264,64 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
         Ok(coverage_of(&px, aw, ah))
     };
 
-    // Balance a pose for a fixed FOV: bisection on pitch so the black area
-    // above equals the black area below, then the same for yaw left/right.
+    // 1. Horizontal centre. Render a very wide view and balance the empty
+    //    margins left and right of the picture (or of the field outline,
+    //    when one is drawn). Maximising the FOV with a free yaw would slide
+    //    the view sideways to dodge the narrow "waist" at the seam and drop
+    //    half the pitch, so yaw is fixed here.
+    let roi_masks = opts.field_roi.as_ref().and_then(|roi| {
+        (roi.left.len() >= 3 && roi.right.len() >= 3)
+            .then(|| (roi_mask_frame(in_w, in_h, &roi.left), roi_mask_frame(in_w, in_h, &roi.right)))
+    });
+    let wide_fov = 100.0f32;
+    let margins = |r: &mut Renderer, yaw: f32| -> Result<f32> {
+        r.set_fov(wide_fov);
+        let px = match &roi_masks {
+            Some((lm, rm)) => r.render(lm, rm, yaw, 0.0)?,
+            None => r.render(&white, &white, yaw, 0.0)?,
+        };
+        let thr = if roi_masks.is_some() { 450 } else { 24 };
+        let col_has = |x: u32| {
+            (0..ah).any(|y| {
+                let i = ((y * aw + x) * 4) as usize;
+                px[i] as u32 + px[i + 1] as u32 + px[i + 2] as u32 > thr
+            })
+        };
+        let left = (0..aw).find(|&x| col_has(x)).unwrap_or(aw) as f32;
+        let right = (0..aw).rev().find(|&x| col_has(x)).map(|x| aw - 1 - x).unwrap_or(aw) as f32;
+        Ok(left - right)
+    };
+    let yaw = bisect(-1.0, 1.0, |y| margins(&mut r, y))?.unwrap_or(0.0);
+
+    // 2. For a fixed yaw, the pitch that balances empty area above / below.
     let balance = |r: &mut Renderer,
                    eval: &mut dyn FnMut(&mut Renderer, f32, f32, f32) -> Result<Coverage>,
                    fov: f32,
-                   mut yaw: f32,
-                   mut pitch: f32|
-     -> Result<(f32, f32, Coverage)> {
-        for _ in 0..3 {
-            pitch = bisect(-1.2, 1.2, |p| {
-                let c = eval(r, yaw, p, fov)?;
-                Ok(c.top as f32 - c.bottom as f32)
-            })?
-            .unwrap_or(pitch);
-            yaw = bisect(-1.2, 1.2, |y| {
-                let c = eval(r, y, pitch, fov)?;
-                Ok(c.right as f32 - c.left as f32)
-            })?
-            .unwrap_or(yaw);
-        }
-        let c = eval(r, yaw, pitch, fov)?;
-        Ok((yaw, pitch, c))
+                   pitch: f32|
+     -> Result<(f32, Coverage)> {
+        let p = bisect(-1.2, 1.2, |p| {
+            let c = eval(r, yaw, p, fov)?;
+            Ok(c.top as f32 - c.bottom as f32)
+        })?
+        .unwrap_or(pitch);
+        let c = eval(r, yaw, p, fov)?;
+        Ok((p, c))
     };
 
-    // Binary search on FOV: largest with zero black after balancing.
+    // 3. Binary search on FOV: largest with zero black pixels.
     let (mut lo, mut hi) = (5.0f32, 120.0f32);
-    let (mut best_yaw, mut best_pitch) = (0.0f32, 0.0f32);
-    let mut found = false;
-    // Make sure the low end is feasible.
-    let (y0, p0, c0) = balance(&mut r, &mut eval, lo, 0.0, 0.0)?;
-    if c0.total == 0 {
-        best_yaw = y0;
-        best_pitch = p0;
-        found = true;
-    }
-    if !found {
+    let (p0, c0) = balance(&mut r, &mut eval, lo, 0.0)?;
+    if c0.total != 0 {
         return Err(anyhow!(
             "could not find any view without empty areas - check the calibration (the two cameras may not overlap)"
         ));
     }
-    for _ in 0..14 {
+    let mut best_pitch = p0;
+    for _ in 0..16 {
         let mid = 0.5 * (lo + hi);
-        let (y, p, c) = balance(&mut r, &mut eval, mid, best_yaw, best_pitch)?;
+        let (p, c) = balance(&mut r, &mut eval, mid, best_pitch)?;
         if c.total == 0 {
             lo = mid;
-            best_yaw = y;
             best_pitch = p;
         } else {
             hi = mid;
@@ -321,7 +333,7 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
     let max_fov = lo;
     let fov = max_fov * (1.0 - opts.safety);
     // Re-centre at the final FOV (there is now a little slack).
-    let (mut yaw, mut pitch, _) = balance(&mut r, &mut eval, fov, best_yaw, best_pitch)?;
+    let (mut pitch, _) = balance(&mut r, &mut eval, fov, best_pitch)?;
 
     // Field outline: use the vertical slack to centre on the field, and
     // report whether the field is cut at the sides.
@@ -330,8 +342,7 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
         && roi.left.len() >= 3
         && roi.right.len() >= 3
     {
-        let lm = roi_mask_frame(in_w, in_h, &roi.left);
-        let rm = roi_mask_frame(in_w, in_h, &roi.right);
+        let (lm, rm) = roi_masks.as_ref().expect("checked");
         // Pitch range that keeps zero black at this FOV.
         let feasible = |r: &mut Renderer, p: f32| -> Result<bool> {
             r.set_fov(fov);
@@ -352,7 +363,7 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
         for i in 0..=steps {
             let p = pmin + i as f32 * 0.005;
             r.set_fov(fov);
-            let px = r.render(&lm, &rm, yaw, p)?;
+            let px = r.render(lm, rm, yaw, p)?;
             let n = px.chunks_exact(4).filter(|c| c[0] as u32 + c[1] as u32 + c[2] as u32 > 450).count() as u64;
             if n > best.1 {
                 best = (p, n);
@@ -360,7 +371,7 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
         }
         pitch = best.0;
         r.set_fov(fov);
-        let px = r.render(&lm, &rm, yaw, pitch)?;
+        let px = r.render(lm, rm, yaw, pitch)?;
         let col_frac = |x: u32| -> f32 {
             let mut n = 0;
             for y in 0..ah {
@@ -372,8 +383,6 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
             n as f32 / ah as f32
         };
         cut = (Some(col_frac(0)), Some(col_frac(aw - 1)));
-        // Keep yaw consistent with the balanced value.
-        yaw = yaw.clamp(-1.2, 1.2);
     }
 
     Ok(FullPitchView {

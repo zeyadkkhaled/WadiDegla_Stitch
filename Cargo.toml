@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core-ext"]
+members = ["core-ext", "app/src-tauri"]
 # engine/ is reco's own workspace (git subtree); its crates are used by path.
 exclude = ["engine"]
 

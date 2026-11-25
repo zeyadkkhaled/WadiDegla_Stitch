@@ -69,6 +69,12 @@ enum Cmd {
         /// Ignore the phone model tag in the files and use --model.
         #[arg(long)]
         force_model: bool,
+        /// Seconds (left video time) to skip at the start when sampling frames.
+        #[arg(long, default_value_t = 0.0)]
+        skip_start: f64,
+        /// Seconds to skip at the end when sampling frames.
+        #[arg(long, default_value_t = 0.0)]
+        skip_end: f64,
     },
     /// Solve the full-pitch view for an output size.
     SolveView {
@@ -138,6 +144,22 @@ enum Cmd {
     },
     /// List working H.264 encoders.
     Encoders,
+    /// End-to-end check over pair folders -> markdown report.
+    RunAll {
+        /// Folders with left/right videos (names containing "left"/"right").
+        #[arg(required = true)]
+        pairs: Vec<PathBuf>,
+        #[arg(long, default_value = "out")]
+        work: PathBuf,
+        #[arg(long, default_value = "docs/report.md")]
+        report: PathBuf,
+        /// Export at most this many seconds per pair (0 = suggested window).
+        #[arg(long, default_value_t = 0.0)]
+        max_secs: f64,
+        /// Also export the broadcast view with this YOLO model.
+        #[arg(long)]
+        model: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -206,6 +228,8 @@ fn main() -> Result<()> {
             model,
             lens_rank,
             force_model,
+            skip_start,
+            skip_end,
         } => {
             let li = media::probe(&left)?;
             let ri = media::probe(&right)?;
@@ -242,8 +266,8 @@ fn main() -> Result<()> {
                 right_lens: rl.params,
                 sync_offset_frames: off,
                 num_frames: frames,
-                skip_start_secs: 0.0,
-                skip_end_secs: 0.0,
+                skip_start_secs: skip_start,
+                skip_end_secs: skip_end,
                 field_roi: None,
             })?;
             calibrate::save(&out.calibration, &output)?;
@@ -358,6 +382,7 @@ fn main() -> Result<()> {
                 full_pitch,
                 model,
                 max_frames,
+                pad_to: None,
             };
             let r = export::run_export(&req, cancel.clone(), |p| {
                 eprint!(
@@ -378,7 +403,23 @@ fn main() -> Result<()> {
                 right_duration: ri.duration,
             };
             let t = std::time::Instant::now();
-            let mut s = suggest::suggest(&left, &right, &tl, &cancel)?;
+            let lsig = suggest::signals(&left, tl.left_skip(), tl.duration(), &cancel)?;
+            let rsig = suggest::signals(&right, tl.right_skip(), tl.duration(), &cancel)?;
+            if std::env::var_os("PANO_DEBUG_SIGNALS").is_some() {
+                let n = lsig.activity.len().min(rsig.activity.len());
+                for m in 0..n.div_ceil(60) {
+                    let r = m * 60..((m + 1) * 60).min(n);
+                    let avg = |v: &[f32]| v[r.clone()].iter().sum::<f32>() / r.len() as f32;
+                    let mx = |v: &[f32]| v[r.clone()].iter().cloned().fold(0f32, f32::max);
+                    eprintln!(
+                        "min {m:3}: act L {:5.2} R {:5.2} | cam L {:5.2}/{:5.2} R {:5.2}/{:5.2}",
+                        avg(&lsig.activity), avg(&rsig.activity),
+                        avg(&lsig.camera_motion), mx(&lsig.camera_motion),
+                        avg(&rsig.camera_motion), mx(&rsig.camera_motion)
+                    );
+                }
+            }
+            let mut s = suggest::suggest_from_signals(&lsig, &rsig);
             s.activity.clear();
             println!("{}", serde_json::to_string_pretty(&s)?);
             eprintln!("analysis took {:.1}s", t.elapsed().as_secs_f64());
@@ -392,6 +433,25 @@ fn main() -> Result<()> {
             for e in media::available_h264_encoders() {
                 println!("{e}");
             }
+        }
+        Cmd::RunAll {
+            pairs,
+            work,
+            report,
+            max_secs,
+            model,
+        } => {
+            let md = panorama_core::report::run_all(
+                &panorama_core::report::RunAllOptions {
+                    pairs: &pairs,
+                    work: &work,
+                    report: &report,
+                    max_secs,
+                    model: model.as_deref(),
+                },
+                cancel,
+            )?;
+            println!("{md}");
         }
     }
     Ok(())

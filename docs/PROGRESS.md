@@ -29,3 +29,23 @@ versions match), `app/` to come. `CLAUDE.md` documents layout, build and rules.
 Frames: `docs/baseline/plain_t10.jpg`, `plain_t30.jpg` (black bow-tie wedges above/below the seam,
 railing along the bottom) and `tracking_t10.jpg`, `tracking_t30.jpg` (virtual camera follows play but
 frames lots of sky and railing).
+
+## Phase 2 - Engine fixes and features (`core-ext/`, 2026-11-25)
+
+All in `panorama-core` (library) + `pano` CLI. **No changes to `engine/`** (see `docs/ENGINE_PATCHES.md`).
+
+| Feature | How | Result |
+|---|---|---|
+| Join split recordings | `prepare::order_files` (creation time, else natural filename order) + FFmpeg concat demuxer, `-c copy` when no conversion is needed. | Unit-tested ordering; same-format check per side with a plain-language error. |
+| Size / fps / rotation normalisation (fixes `frame data size mismatch`) | Common target = larger display size, lower fps; only the side that differs is re-encoded (NVENC/QSV/AMF/VideoToolbox/x264 picked by a test encode), audio kept, 2 s GOP for fast seeking. | Short pair: left 2548x1436 -> 2556x1438 in 8 s. Full pair: left 59.94 -> 29.97 fps, right 720p HEVC rotated 180° -> 1080p, 37 + 51 min in ~9 min. |
+| Lens profiles | Search embedded DB (9,794 profiles), rank main/1x lenses for a model, scale intrinsics to the video (crop-aware for 4:3 profiles), save/load Gyroflow JSON. Default preset: **"Apple iPhone 13 - 1x (3840x2160)"**, fallback iPhone 13 Pro wide family. | Calibration confidence 1.00 on both pairs (616 / 787 matches). |
+| Sync with confidence | 8 kHz audio of the **whole** recording, coarse (1 kHz) + fine FFT correlation of 3-5 templates spread over the left clip using reco's correlator; agreement -> confidence; drift estimate. Manual override stored per match. | Short: -0.441 s (-13 fr), conf 1.00. **Full: +814.402 s (24,408 fr) - right phone started 13.6 min earlier**; 5 estimates within 4 ms, drift 0.18 ms/min, conf 0.95, 12 s. (reco's own sync only reads 60 s and cannot find this.) |
+| Full-pitch view, no black areas | **Engine-level, no crop pass**: `view::solve_full_pitch` renders flat grey frames through reco's real stitch shader and searches the virtual camera (yaw fixed to the centre of the picture / field outline, pitch balanced, FOV maximised by bisection) so the output aspect (default 3840x1080) contains **zero** uncovered pixels; 2.5 % safety margin. Export holds that pose with a fixed `Panner` via `StitchJob::on_session`. Free yaw was tried first and rejected: it slid the view sideways to dodge the narrow "waist" at the seam and lost half the pitch. Cylindrical projection exists in reco but is not wired into the stitcher (noted in BACKLOG). | Short: FOV 42.6°, full: 41.8°, solve 1-2 s. Empty-canvas border pixels: **0** in every sampled frame of both outputs (old 16:9 stitch: ~5,250 per frame). Railing almost entirely gone, both goals in frame. |
+| Output sizes | 3840x1080 (default), 2560x720, 1920x540, 1920x1080 letterbox (32:9 render padded, `pad_to`). | |
+| Broadcast view (bonus) | reco `--tracking field` via `setup_autocam` + 1.5 s lookahead; reco clamps the pose to its coverage boundary. | Short: 22 fps (ORT on CPU in dev build). No empty canvas (dark pixels found were shadows under the railing, verified by eye). |
+| Start/end suggestion | 1 fps key-frame proxy (192x108). Camera-motion events classified as **re-aim** (framing changed) vs **bump** (framing returns); longest steady stretch between re-aims; quiet lead-in/tail (<40 % of median activity for >=2 min) trimmed; quiet >=8 min inside = half-time. Never trims automatically. | Full match: **4:33 - 36:42**. Checked by eye: left phone re-aimed at ~4:15-4:30, right phone covered by a finger at 36:42, play runs throughout -> both within 30 s. First version (relative activity threshold) wrongly reported an 11-min "half-time" during play; rewritten. 66 s for 37 min. |
+| Tests / end-to-end | 23 unit tests (`cargo test -p panorama-core`). `scripts/run_all.{ps1,sh}` -> `pano run-all` -> `docs/report.md`. | |
+
+Timings (RTX 3050 Ti Laptop, D3D11VA zero-copy decode + h264_nvenc): full-pitch 3840x1080 export **140 fps** (short) / **157 fps** (full match: 57,812 frames / 32 min in 6 m 09 s, 3.9 GB).
+
+Before/after: `docs/phase2/short_before.jpg` -> `short_full_pitch_after.jpg`, `full_match_before.jpg` -> `full_match_after.jpg`.
