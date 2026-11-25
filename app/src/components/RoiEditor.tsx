@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 
 /** Click to add polygon points on an image (normalised 0..1 coordinates). */
 export default function RoiEditor({
@@ -13,11 +13,18 @@ export default function RoiEditor({
   label: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Latest points, so quick successive clicks never append to a stale copy.
+  const latest = useRef(points);
+  useEffect(() => {
+    latest.current = points;
+  }, [points]);
   const add = (e: React.MouseEvent) => {
     const b = ref.current!.getBoundingClientRect();
     const x = (e.clientX - b.left) / b.width;
     const y = (e.clientY - b.top) / b.height;
-    onChange([...points, [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))]]);
+    const next: [number, number][] = [...latest.current, [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))]];
+    latest.current = next;
+    onChange(next);
   };
   const poly = points.map(([x, y]) => `${x * 100},${y * 100}`).join(" ");
   return (

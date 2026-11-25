@@ -49,3 +49,59 @@ All in `panorama-core` (library) + `pano` CLI. **No changes to `engine/`** (see 
 Timings (RTX 3050 Ti Laptop, D3D11VA zero-copy decode + h264_nvenc): full-pitch 3840x1080 export **140 fps** (short) / **157 fps** (full match: 57,812 frames / 32 min in 6 m 09 s, 3.9 GB).
 
 Before/after: `docs/phase2/short_before.jpg` -> `short_full_pitch_after.jpg`, `full_match_before.jpg` -> `full_match_after.jpg`.
+
+## Phase 3 - Desktop app (`app/`, 2026-11-25)
+
+Tauri v2 + React 19 + TypeScript + Tailwind 4. Backend calls `panorama-core` / reco **as libraries**
+(no CLI sidecar). Heavy work runs on a job-queue thread (prepare+sync+suggest, calibrate, export) and pushes
+`job-update` events; previews run on a dedicated thread that owns the decoders + GPU renderer.
+
+- Wizard: **Videos** (drop zones per side via the webview drag-drop event, or file picker; probes, orders
+  and lists split files) → **Sync** (offset, confidence, side-by-side frames with slider, ±1/±10 frame nudge) →
+  **Venue** (saved venues; lens picker searching 9,794 profiles, default iPhone 13 1x; field-outline polygon
+  editor on each camera image inside the app; Auto-calibrate job; stitched preview "Full pitch" / "Raw stitch"
+  with ~8-10 fps playback) → **Trim** (stitched thumbnail strip, draggable start/end, optional half-time cut,
+  double-click preview) → **Export** (Full pitch 3840x1080 / 2560x720 / 1920x540 / 16:9 letterbox,
+  Broadcast 1080p/720p/4K, Draft/Standard/High, 60-second test, job list with fps + ETA + cancel, notification,
+  "Open folder").
+- Library (thumbnails, re-export, delete with optional exports), Jobs, Settings (folders, quality, encoder,
+  update channel, check on launch, language, system check, export diagnostics zip), About (versions, AGPL,
+  reco / Gyroflow CC0 / FFmpeg / ORT / YOLO credits, source link).
+- Errors: plain-language sentence + "Copy details". Last folders, last venue remembered.
+- Branding: `app/src/theme.ts` (name, accent, palette, logo text); all strings in `app/src/strings.ts`.
+
+**Acceptance, verified in the real app** (driven over the WebView2 DevTools protocol by `app/e2e/cdp.mjs`,
+with screenshots in `docs/guide/`; only the native file picker was bypassed by calling the same backend
+command the page calls):
+
+| Pair | Prepare+sync+suggest | Calibrate | Export (3840x1080, Standard) |
+|---|---|---|---|
+| short | ~15 s | ~10 s, conf 1.00, 843 matches | 1,290 frames, **151 fps**, 78 MB |
+| full (1st half) | ~13 min (both sides converted) | ~20 s incl. 2 views, conf 1.00, 738 matches, with field outline | 57,812 frames (32:09), **160 fps** (~6 min), 3.5 GB, 0 empty-canvas border pixels, A/V durations equal within 9 ms |
+
+Fixed during testing: outline clicks in quick succession lost points; progress bar jumped back between
+left/right conversion; fps/ETA counted the seek to the start point (now "finding the start point" stage);
+stale error after switching venue mode.
+
+## Phase 4 - Packaging, updates, CI (2026-11-25)
+
+- **Windows NSIS installer**, per-user (no admin): `target/release/bundle/nsis/Panorama Studio_<v>_x64-setup.exe`
+  (84 MB). Bundles FFmpeg 8.1 shared DLLs + `ffmpeg.exe`/`ffprobe.exe`, ONNX Runtime 1.24.4 DirectML +
+  `DirectML.dll` (`load-dynamic`, exactly like reco's release.yml) and `yolo26n.onnx`, staged by
+  `scripts/stage-resources.sh`. Verified: the installed app runs with a PATH that contains no FFmpeg.
+- **Updater**: Tauri updater plugin, minisign keypair generated; **private key at
+  `C:\Users\zkhal\.panorama-studio-keys\updater.key`** (+ `.password`, + `.pub`), public key in
+  `tauri.conf.json`; GitHub secrets `TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)` set. Check on launch,
+  "What's new" dialog, Stable/Beta channel (`updater` release holds `latest.json` / `latest-beta.json`).
+- **Self-update demonstrated locally**: installed v0.1.0, served v0.1.1 + `latest.json` (made by
+  `scripts/make-latest-json.py`, same as CI) from localhost via the `PANO_UPDATE_URL` test hook; the app showed
+  the dialog, downloaded, verified the signature, installed passively, restarted, reported **0.1.1**.
+  (Plain http only works in demo builds made with `--config` `dangerousInsecureTransportProtocol`;
+  release builds require https.)
+- **GitHub Actions** `.github/workflows/release.yml`: on `v*` builds Windows x64, macOS arm64 and macOS x64,
+  signs updater artifacts, makes the macOS app self-contained (`scripts/macos-package.sh`: dylibbundler +
+  ad-hoc or Developer ID signing, optional notarisation, DMG, `.app.tar.gz` + sig), publishes installers +
+  `latest.json` + source zip, updates the channel files. Code signing switches on when the secrets in
+  `docs/RELEASE.md` are added. `docs/INSTALL.md` explains SmartScreen / Gatekeeper for unsigned builds.
+- **Startup self-check**: GPU, working encoders (hardware vs software), free space on output + library
+  drives (warn < 30 GB), AI model. **Export diagnostics** zips logs, settings, match/venue JSON, job list.

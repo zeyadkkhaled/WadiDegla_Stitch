@@ -14,3 +14,9 @@ Each item: the question, the default chosen so work could continue.
    `com.apple.quicktime.model` tag when present.
 4. **FFmpeg 7 vs 8.** BtbN no longer publishes n7.1 builds; reco's `ffmpeg-next 8.1` builds against FFmpeg 8.1,
    so Windows uses the BtbN `n8.1` shared build. macOS uses Homebrew's current ffmpeg.
+5. **Private repository vs. auto-update.** The updater and the "Source code" link download from GitHub
+   Releases without logging in, which does not work for a private repo. Default: everything is wired to
+   `zeyadkkhaled/WadiDegla_Stitch` releases (fixed `updater` release holds `latest.json` / `latest-beta.json`);
+   it starts working the moment the repo (or a separate public releases repo) is public. See `docs/RELEASE.md`.
+6. **Branding.** Placeholder name "Panorama Studio", green accent, "PS" logo - all in `app/src/theme.ts`
+   (+ `productName` / `identifier` in `app/src-tauri/tauri.conf.json` and `app/icon.svg` -> `npx tauri icon`).

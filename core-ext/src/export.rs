@@ -230,9 +230,17 @@ pub fn run_export(
         let stage2 = stage.clone();
         let seg_start = Instant::now();
         let base = done_before;
+        // Speed is measured from the first rendered frame: reaching a late
+        // start point is done by decoding, which would skew fps / ETA.
+        let mut first: Option<(Instant, u64)> = None;
         let job = job.on_progress(move |p| {
-            let el = seg_start.elapsed().as_secs_f64().max(1e-3);
-            let fps_now = p.frames_completed as f64 / el;
+            let (t0, f0) = *first.get_or_insert((Instant::now(), p.frames_completed));
+            let el = t0.elapsed().as_secs_f64();
+            let fps_now = if el > 0.5 {
+                (p.frames_completed - f0) as f64 / el
+            } else {
+                p.frames_completed as f64 / seg_start.elapsed().as_secs_f64().max(1e-3)
+            };
             let done = base + p.frames_completed;
             let remaining = total_frames.saturating_sub(done) as f64;
             let _ = tx2.send(ExportProgress {
@@ -243,6 +251,14 @@ pub fn run_export(
                 stage: stage2.clone(),
             });
         });
+        if seg.start > 1.0 {
+            on_progress(&ExportProgress {
+                frames_done: done_before,
+                frames_total: total_frames,
+                stage: format!("{stage}: finding the start point"),
+                ..Default::default()
+            });
+        }
         // Run the job on a worker so we can relay progress here.
         let cancel2 = cancel.clone();
         let handle = std::thread::Builder::new()

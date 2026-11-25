@@ -491,11 +491,11 @@ fn test_encoder(enc: &str) -> bool {
 /// Encoder arguments for a high-quality intermediate with the given encoder.
 pub fn intermediate_encoder_args(enc: &str) -> Vec<String> {
     let v: Vec<&str> = match enc {
-        "h264_nvenc" => vec!["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "19", "-b:v", "0"],
-        "h264_qsv" => vec!["-c:v", "h264_qsv", "-global_quality", "20"],
-        "h264_amf" => vec!["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "19", "-qp_p", "21"],
+        "h264_nvenc" => vec!["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "22", "-b:v", "0"],
+        "h264_qsv" => vec!["-c:v", "h264_qsv", "-global_quality", "22"],
+        "h264_amf" => vec!["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "21", "-qp_p", "23"],
         "h264_videotoolbox" => vec!["-c:v", "h264_videotoolbox", "-q:v", "70"],
-        _ => vec!["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"],
+        _ => vec!["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"],
     };
     let mut out: Vec<String> = v.into_iter().map(String::from).collect();
     out.extend(["-pix_fmt", "yuv420p"].map(String::from));

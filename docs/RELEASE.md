@@ -1,0 +1,85 @@
+# How to publish an update
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`) when you push a version tag.
+You never build installers by hand.
+
+## 1. Write the release notes
+
+Add a section at the top of `CHANGELOG.md`:
+
+```markdown
+## 0.1.2
+
+- Fixed ...
+- New: ...
+```
+
+These lines appear in the app's "What's new" dialog.
+
+## 2. Tag and push
+
+```powershell
+git checkout main
+git pull
+git add CHANGELOG.md
+git commit -m "Release 0.1.2"
+git tag v0.1.2
+git push origin main v0.1.2
+```
+
+- `vX.Y.Z` = **stable** release: every user gets it.
+- `vX.Y.Z-beta.N` (or `-rc.N`) = **beta**: only users who chose the Beta channel in Settings get it.
+
+The version number in the app is taken from the tag automatically.
+
+## 3. Wait for the build (about 20-30 minutes)
+
+GitHub → repository → **Actions** → "Release". It builds Windows, macOS Apple Silicon and macOS Intel, then:
+
+- creates the GitHub Release `vX.Y.Z` with the installers (`.exe`, `.dmg`), the signed updater files, `latest.json` and a source-code zip (required by the AGPL);
+- updates the special release named **`updater`** (do not delete it): `latest-beta.json` always, `latest.json` only for stable tags. The app polls these two files.
+
+If a build fails, fix it, then re-run: Actions → Release → **Run workflow** → enter the tag.
+
+## 4. Check
+
+- Open the release page, download the Windows installer and install it over the previous version, or
+- keep an older version installed, start it: the "Update available" dialog should appear within a few seconds.
+
+## The signing key (important)
+
+Updates are signed so the app only installs genuine updates.
+
+- Private key: `C:\Users\zkhal\.panorama-studio-keys\updater.key` (password in `updater.key.password` next to it).
+- Public key: inside `app/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
+- Both private key and password are stored as GitHub secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
+**Back up the `.panorama-studio-keys` folder** (password manager or an encrypted USB stick). If the private key is lost, installed apps can no longer be updated automatically; users would have to reinstall manually once with a new key.
+
+## The repository must allow downloads
+
+The app downloads `latest.json` and the installers from GitHub Releases **without logging in**. That only works if the release files are public:
+
+- either make `WadiDegla_Stitch` public (fine under the AGPL, which requires offering the source to users anyway),
+- or create a public repository just for releases and change the two URLs in `app/src-tauri/src/lib.rs` (`updater_url`) and `tauri.conf.json` (`plugins.updater.endpoints`), plus `--repo` in the workflow's publish steps.
+
+While the repository is private, the update check fails quietly (the app simply says nothing).
+
+## Turning on code signing later
+
+The workflow already has the hooks; add these repository secrets and the next release is signed:
+
+| Platform | Secrets |
+|---|---|
+| Windows (Authenticode) | `WINDOWS_CERTIFICATE` (base64 of the `.pfx`), `WINDOWS_CERTIFICATE_PASSWORD` |
+| macOS (Developer ID + notarisation) | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific password), `APPLE_TEAM_ID` |
+
+Once signed, remove the "Run anyway / right-click → Open" sections from `docs/INSTALL.md`.
+
+## Pulling engine (reco) updates
+
+```powershell
+git subtree pull --prefix engine https://github.com/reco-project/video-stitcher.git main --squash
+```
+
+Then re-apply anything listed in `docs/ENGINE_PATCHES.md` (currently nothing), build, run `scripts/run_all.ps1`, and release.

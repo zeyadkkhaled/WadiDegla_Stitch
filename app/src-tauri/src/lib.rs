@@ -339,7 +339,11 @@ fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResu
                     encoder,
                 },
                 &rep.cancel,
-                |p| rep.update(0.02 + 0.68 * p.fraction, &p.stage, None, None),
+                |p| {
+                    // Left then right: give each side half of this phase.
+                    let base = if p.stage.contains("right") { 0.36 } else { 0.02 };
+                    rep.update(base + 0.34 * p.fraction, &p.stage, None, None)
+                },
             )?;
             let fps = pair.target.fps();
             m.prepared = Some(pair.clone());
@@ -596,9 +600,10 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
     let settings_path = state.settings_path.clone();
     let title = format!("Calibrating - {}", req.venue_name);
     let id = req.id.clone();
+    let queue_key = id.clone();
     let job = state.queue.push(
         &app,
-        &id,
+        &queue_key,
         "calibrate",
         &title,
         Box::new(move |rep| {
@@ -1015,6 +1020,11 @@ fn update_endpoint(state: State<AppState>) -> UpdateEndpoint {
 }
 
 fn updater_url(channel: &str) -> String {
+    // Testing hook (local update demo). Plain http only works in builds made
+    // with plugins.updater.dangerousInsecureTransportProtocol, never in releases.
+    if let Ok(u) = std::env::var("PANO_UPDATE_URL") {
+        return u;
+    }
     let repo = "https://github.com/zeyadkkhaled/WadiDegla_Stitch/releases/download/updater";
     if channel == "beta" {
         format!("{repo}/latest-beta.json")
@@ -1127,6 +1137,26 @@ pub fn run() {
                 }
             }
             media::export_tool_dir_to_path();
+            // Release builds load ONNX Runtime dynamically; point it at the
+            // copy shipped with the app (as reco's release packages do).
+            if std::env::var_os("ORT_DYLIB_PATH").is_none()
+                && let Ok(res) = app.path().resource_dir()
+            {
+                let name = if cfg!(windows) {
+                    "onnxruntime.dll"
+                } else if cfg!(target_os = "macos") {
+                    "libonnxruntime.dylib"
+                } else {
+                    "libonnxruntime.so"
+                };
+                for d in [res.clone(), res.join("resources")] {
+                    if d.join(name).is_file() {
+                        // SAFETY: single-threaded setup.
+                        unsafe { std::env::set_var("ORT_DYLIB_PATH", d.join(name)) };
+                        break;
+                    }
+                }
+            }
             let settings_path = cfg.join("settings.json");
             let settings = Settings::load(&settings_path);
             let _ = std::fs::create_dir_all(&settings.library_dir);

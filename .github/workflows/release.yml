@@ -1,0 +1,257 @@
+name: Release
+
+# Push a tag like v0.1.1 (stable) or v0.2.0-beta.1 (beta) to build installers,
+# sign the updater artifacts and publish a GitHub Release + latest.json.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build, e.g. v0.1.1"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  ORT_VERSION: "1.24.4"
+  DIRECTML_VERSION: "1.15.4"
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            platform: darwin-aarch64
+            ort_arch: arm64
+          - name: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            platform: darwin-x86_64
+            ort_arch: x86_64
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.92.0"
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Version from tag
+        shell: bash
+        run: |
+          v="${TAG#v}"
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          # Keep app, crate and bundle versions in step with the tag.
+          node -e "const f='app/src-tauri/tauri.conf.json';const c=require('./'+f);c.version=process.argv[1];require('fs').writeFileSync(f,JSON.stringify(c,null,2))" "$v"
+          node -e "const f='app/package.json';const c=require('./'+f);c.version=process.argv[1];require('fs').writeFileSync(f,JSON.stringify(c,null,2))" "$v"
+
+      # ---------------------------------------------------------- Windows deps
+      # Same approach as reco's release.yml: BtbN shared FFmpeg (8.1 branch,
+      # what ffmpeg-next 8.1 binds to), ONNX Runtime DirectML + DirectML.dll.
+      - name: Install FFmpeg + ONNX Runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $headers = @{ 'User-Agent' = 'panorama-ci'; 'Authorization' = "Bearer $env:GH_TOKEN" }
+          $releases = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases?per_page=15"
+          $asset = $null
+          foreach ($r in $releases) {
+            $asset = $r.assets | Where-Object { $_.name -like "*n8.1*win64-gpl-shared*.zip" } | Select-Object -First 1
+            if ($asset) { break }
+          }
+          if (-not $asset) { throw "No n8.1 win64-gpl-shared FFmpeg build found" }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\ffmpeg.zip"
+          Expand-Archive "$env:RUNNER_TEMP\ffmpeg.zip" -DestinationPath "$env:RUNNER_TEMP\ffmpeg"
+          $dir = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Directory | Select-Object -First 1).FullName
+          echo "FFMPEG_DIR=$dir" >> $env:GITHUB_ENV
+          echo "$dir\bin" >> $env:GITHUB_PATH
+          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+
+          $nupkg = "$env:RUNNER_TEMP\ort.nupkg"
+          Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/$env:ORT_VERSION/microsoft.ml.onnxruntime.directml.$env:ORT_VERSION.nupkg" -OutFile $nupkg
+          Expand-Archive $nupkg -DestinationPath "$env:RUNNER_TEMP\ort"
+          echo "ORT_DLL=$env:RUNNER_TEMP\ort\runtimes\win-x64\native\onnxruntime.dll" >> $env:GITHUB_ENV
+          $dml = "$env:RUNNER_TEMP\directml.nupkg"
+          Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/$env:DIRECTML_VERSION/microsoft.ai.directml.$env:DIRECTML_VERSION.nupkg" -OutFile $dml
+          Expand-Archive $dml -DestinationPath "$env:RUNNER_TEMP\directml"
+          echo "DML_DLL=$env:RUNNER_TEMP\directml\bin\x64-win\DirectML.dll" >> $env:GITHUB_ENV
+
+      # ------------------------------------------------------------ macOS deps
+      - name: Install FFmpeg + ONNX Runtime (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg pkg-config dylibbundler
+          curl -sL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-osx-${{ matrix.ort_arch }}-${ORT_VERSION}.tgz" -o /tmp/ort.tgz
+          tar xzf /tmp/ort.tgz -C /tmp
+          echo "ORT_LIB=$(find /tmp/onnxruntime-* -name 'libonnxruntime.*.dylib' -not -type l | head -1)" >> "$GITHUB_ENV"
+
+      - name: AI model
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/models"
+          gh release download v0.5.2 --repo reco-project/video-stitcher --pattern yolo26n.onnx --dir "$RUNNER_TEMP/models"
+          echo "3f6e5b6c9adaaf7f033810526f12826557e92fafaffa6df2d0ed06512f5e3821  $RUNNER_TEMP/models/yolo26n.onnx" | shasum -a 256 -c
+          echo "MODEL_PATH=$RUNNER_TEMP/models/yolo26n.onnx" >> "$GITHUB_ENV"
+
+      - name: Stage bundled files
+        shell: bash
+        run: bash scripts/stage-resources.sh
+
+      - name: npm ci
+        working-directory: app
+        run: npm ci
+
+      # Optional code signing: add the secrets and these switch on.
+      #   Windows: WINDOWS_CERTIFICATE (base64 .pfx) + WINDOWS_CERTIFICATE_PASSWORD
+      #   macOS:   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+      #            APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID (notarisation)
+      - name: Import Windows signing certificate
+        if: runner.os == 'Windows' && env.WINDOWS_CERTIFICATE != ''
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pw = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $c = Import-PfxCertificate -FilePath "$env:RUNNER_TEMP\cert.pfx" -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          $conf = Get-Content app/src-tauri/tauri.conf.json | ConvertFrom-Json
+          $conf.bundle.windows | Add-Member -NotePropertyName certificateThumbprint -NotePropertyValue $c.Thumbprint -Force
+          $conf.bundle.windows | Add-Member -NotePropertyName timestampUrl -NotePropertyValue "http://timestamp.digicert.com" -Force
+          $conf | ConvertTo-Json -Depth 20 | Set-Content app/src-tauri/tauri.conf.json -Encoding utf8
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        working-directory: app
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build --target ${{ matrix.target }} --bundles nsis -- --no-default-features --features load-dynamic
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        working-directory: app
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-rpath,@executable_path/../Frameworks"
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: npx tauri build --target ${{ matrix.target }} --bundles app -- --no-default-features --features load-dynamic
+
+      # Homebrew's FFmpeg dylibs are linked by absolute path; copy them into
+      # the bundle and rewrite install names so the app runs on Macs without
+      # Homebrew, then re-sign (ad-hoc unless a Developer ID is configured),
+      # build the .dmg, and produce the signed updater archive.
+      - name: Make the macOS app self-contained, DMG + updater archive
+        if: runner.os == 'macOS'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash scripts/macos-package.sh "target/${{ matrix.target }}/release/bundle/macos/Panorama Studio.app" "${{ matrix.name }}"
+
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            b="target/${{ matrix.target }}/release/bundle/nsis"
+            exe=$(ls "$b"/*.exe | head -1)
+            cp "$exe" "dist-release/Panorama-Studio_${VERSION}_windows-x64-setup.exe"
+            cp "$exe.sig" "dist-release/Panorama-Studio_${VERSION}_windows-x64-setup.exe.sig"
+          else
+            cp target/macos-out/*.dmg target/macos-out/*.tar.gz target/macos-out/*.sig dist-release/
+          fi
+          ls -la dist-release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.name }}
+          path: dist-release/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Source archive (AGPL)
+        run: git archive --format=zip --prefix="panorama-studio-${TAG}/" -o "artifacts/panorama-studio-${TAG}-source.zip" "$TAG"
+
+      - name: Release notes
+        run: |
+          v="${TAG#v}"
+          awk -v v="$v" '$0 ~ "^## \\[?"v {f=1;next} /^## /{f=0} f' CHANGELOG.md > notes.md || true
+          if [ ! -s notes.md ]; then echo "Panorama Studio $TAG" > notes.md; fi
+          cat notes.md
+
+      - name: latest.json
+        run: python3 scripts/make-latest-json.py "$TAG" artifacts notes.md "https://github.com/${{ github.repository }}/releases/download/$TAG" > artifacts/latest.json && cat artifacts/latest.json
+
+      - name: Create GitHub Release
+        run: |
+          pre=""
+          if echo "$TAG" | grep -qE "(alpha|beta|rc)"; then pre="--prerelease"; fi
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          gh release create "$TAG" --title "Panorama Studio $TAG" --notes-file notes.md $pre \
+            artifacts/*.exe artifacts/*.dmg artifacts/*.tar.gz artifacts/*.sig artifacts/*-source.zip artifacts/latest.json
+
+      # Fixed "updater" release that the app polls: latest-beta.json gets every
+      # release, latest.json only stable ones.
+      - name: Update the updater channel files
+        run: |
+          gh release view updater >/dev/null 2>&1 || gh release create updater --title "Updater feed (do not delete)" --notes "Update manifests polled by Panorama Studio." --latest=false
+          cp artifacts/latest.json latest-beta.json
+          gh release upload updater latest-beta.json --clobber
+          if ! echo "$TAG" | grep -qE "(alpha|beta|rc)"; then
+            gh release upload updater artifacts/latest.json --clobber
+          fi

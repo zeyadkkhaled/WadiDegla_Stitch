@@ -145,7 +145,10 @@ export default function StepVenue({
       {venues.length > 0 && (
         <div className="flex rounded-lg border border-line p-0.5 text-sm" style={{ width: "fit-content" }}>
           {(["reuse", "new"] as const).map((k) => (
-            <button key={k} className={`rounded-md px-4 py-1.5 ${mode === k ? "bg-panel2 text-ink" : "text-muted"}`} onClick={() => setMode(k)}>
+            <button key={k} className={`rounded-md px-4 py-1.5 ${mode === k ? "bg-panel2 text-ink" : "text-muted"}`} onClick={() => {
+              setMode(k);
+              setError(null);
+            }}>
               {k === "reuse" ? t.venue.reuse : t.venue.newVenue}
             </button>
           ))}
