@@ -14,7 +14,7 @@ use panorama_core::export::{ExportRequest, QualityPreset, Segment, ViewMode};
 use panorama_core::lens::{self, LensCandidate, LensChoice};
 use panorama_core::preview::Pose;
 use panorama_core::project::{ExportRecord, Library, MatchProject, Venue, now, slug};
-use panorama_core::reco_core::calibration::{FieldRoi, MatchCalibration};
+use panorama_core::reco_core::calibration::FieldRoi;
 use panorama_core::sync::Timeline;
 use panorama_core::{calibrate, export, media, prepare, suggest, sync, view};
 use serde::{Deserialize, Serialize};

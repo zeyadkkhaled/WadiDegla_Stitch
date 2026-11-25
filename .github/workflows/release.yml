@@ -184,6 +184,8 @@ jobs:
         working-directory: app
         env:
           RUSTFLAGS: "-C link-arg=-Wl,-rpath,@executable_path/../Frameworks"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           S_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           S_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           S_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
