@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["core-ext"]
+# engine/ is reco's own workspace (git subtree); its crates are used by path.
+exclude = ["engine"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.92"
+license = "AGPL-3.0-only"
+repository = "https://github.com/zeyadkkhaled/WadiDegla_Stitch"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+# Dev builds of the app still need fast video processing.
+[profile.dev.package."*"]
+opt-level = 3

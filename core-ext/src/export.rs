@@ -1,0 +1,423 @@
+//! Export: run reco's `StitchJob` for the full-pitch or broadcast view, over
+//! one or more time segments (e.g. first half + second half), and join the
+//! segments into one MP4.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use anyhow::{Context, Result, anyhow, bail};
+use reco_core::calibration::MatchCalibration;
+use reco_core::detect::director::ViewportPosition;
+use reco_core::detect::panner::{PanContext, Panner};
+use reco_core::detect::tracker::WorldState;
+use reco_io::StitchJob;
+use reco_io::output::{AudioMode, Quality};
+use serde::{Deserialize, Serialize};
+
+use crate::media;
+use crate::view::{BLEND_WIDTH, FullPitchView};
+
+/// Which picture to produce.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewMode {
+    /// Fixed wide view of the whole pitch with no empty areas.
+    FullPitch,
+    /// AI virtual camera following play (reco `--tracking field`).
+    Broadcast,
+}
+
+/// Output quality presets (mapped to reco's encoder quality).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityPreset {
+    /// Smaller files, faster.
+    Draft,
+    /// Default.
+    Standard,
+    /// Best picture, bigger files.
+    High,
+}
+
+impl QualityPreset {
+    fn reco(self) -> (Quality, u8) {
+        match self {
+            QualityPreset::Draft => (Quality::Fast, 55),
+            QualityPreset::Standard => (Quality::Balanced, 70),
+            QualityPreset::High => (Quality::High, 82),
+        }
+    }
+}
+
+/// A time range on the match timeline (seconds).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Segment {
+    /// Start (s).
+    pub start: f64,
+    /// End (s).
+    pub end: f64,
+}
+
+/// Everything needed for one export.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportRequest {
+    /// Prepared left video.
+    pub left: PathBuf,
+    /// Prepared right video.
+    pub right: PathBuf,
+    /// Calibration (with sync offset).
+    pub calibration: MatchCalibration,
+    /// Override the calibration's sync offset (frames).
+    pub sync_offset: Option<i64>,
+    /// View mode.
+    pub mode: ViewMode,
+    /// Output width.
+    pub width: u32,
+    /// Output height.
+    pub height: u32,
+    /// Quality preset.
+    pub quality: QualityPreset,
+    /// Force an encoder (e.g. "h264_nvenc"); None = reco picks.
+    pub encoder: Option<String>,
+    /// Time segments; empty = whole overlap.
+    pub segments: Vec<Segment>,
+    /// Output file.
+    pub output: PathBuf,
+    /// Full-pitch pose (required for FullPitch).
+    pub full_pitch: Option<FullPitchView>,
+    /// YOLO model (required for Broadcast).
+    pub model: Option<PathBuf>,
+    /// Hard frame cap (testing).
+    pub max_frames: Option<u64>,
+}
+
+/// Progress report.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ExportProgress {
+    /// Frames finished across all segments.
+    pub frames_done: u64,
+    /// Expected total frames.
+    pub frames_total: u64,
+    /// Current processing speed (frames/s).
+    pub fps: f64,
+    /// Estimated seconds remaining.
+    pub eta_secs: f64,
+    /// Current stage text.
+    pub stage: String,
+}
+
+/// Final statistics.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportResult {
+    /// Output file.
+    pub output: PathBuf,
+    /// Frames written.
+    pub frames: u64,
+    /// Wall time (s).
+    pub elapsed_secs: f64,
+    /// Average fps.
+    pub fps: f64,
+    /// GPU used.
+    pub gpu: String,
+    /// Video encoder used.
+    pub encoder: String,
+    /// Decode path ("zero-copy", "cpu", ...).
+    pub decode_mode: String,
+    /// Output size in bytes.
+    pub size_bytes: u64,
+}
+
+/// A panner that always returns the same pose: the full-pitch camera.
+struct FixedPanner {
+    pose: ViewportPosition,
+}
+
+impl Panner for FixedPanner {
+    fn decide(&mut self, _world: &WorldState, _ctx: &PanContext<'_>) -> ViewportPosition {
+        self.pose
+    }
+}
+
+/// Run an export (blocking). `cancel` stops it; progress is reported often.
+pub fn run_export(
+    req: &ExportRequest,
+    cancel: Arc<AtomicBool>,
+    mut on_progress: impl FnMut(&ExportProgress) + Send + 'static,
+) -> Result<ExportResult> {
+    reco_io::init();
+    let t0 = Instant::now();
+    if req.width % 4 != 0 || req.height % 2 != 0 {
+        bail!("output size must have a width divisible by 4 and an even height");
+    }
+    if req.mode == ViewMode::FullPitch && req.full_pitch.is_none() {
+        bail!("full-pitch view not computed yet - run venue setup first");
+    }
+    if req.mode == ViewMode::Broadcast {
+        let m = req.model.as_ref().ok_or_else(|| anyhow!("broadcast view needs the AI model file"))?;
+        reco_autocam::validate_model_path(m).map_err(|e| anyhow!("AI model: {e}"))?;
+    }
+    let fps = media::probe(&req.left)?.fps();
+    let segs: Vec<Segment> = if req.segments.is_empty() {
+        vec![Segment {
+            start: 0.0,
+            end: f64::INFINITY,
+        }]
+    } else {
+        req.segments.clone()
+    };
+    let total_frames: u64 = {
+        let lt = media::probe(&req.left)?.duration;
+        let rt = media::probe(&req.right)?.duration;
+        let off = req.sync_offset.unwrap_or(req.calibration.sync_offset);
+        let tl = crate::sync::Timeline {
+            offset_frames: off,
+            fps,
+            left_duration: lt,
+            right_duration: rt,
+        };
+        let total_secs: f64 = segs
+            .iter()
+            .map(|s| s.end.min(tl.duration()) - s.start.max(0.0))
+            .filter(|d| *d > 0.0)
+            .sum();
+        let mut n = (total_secs * fps).round() as u64;
+        if let Some(m) = req.max_frames {
+            n = n.min(m * segs.len() as u64);
+        }
+        n.max(1)
+    };
+
+    if let Some(dir) = req.output.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut parts: Vec<PathBuf> = Vec::new();
+    let shared = Arc::new(std::sync::Mutex::new(ExportProgress {
+        frames_total: total_frames,
+        stage: "Starting".into(),
+        ..Default::default()
+    }));
+    let mut done_before = 0u64;
+    let mut last: Option<reco_io::StitchResult> = None;
+    let (tx, rx) = std::sync::mpsc::channel::<ExportProgress>();
+
+    // Forward progress from the encoder thread to the caller on this thread.
+    let mut frames_written = 0u64;
+    for (i, seg) in segs.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+        let part = if segs.len() == 1 {
+            req.output.clone()
+        } else {
+            req.output.with_extension(format!("part{}.mp4", i + 1))
+        };
+        let stage = if segs.len() > 1 {
+            format!("Rendering part {} of {}", i + 1, segs.len())
+        } else {
+            "Rendering".to_string()
+        };
+        let job = build_job(req, seg, &part)?;
+        let tx2 = tx.clone();
+        let stage2 = stage.clone();
+        let seg_start = Instant::now();
+        let base = done_before;
+        let job = job.on_progress(move |p| {
+            let el = seg_start.elapsed().as_secs_f64().max(1e-3);
+            let fps_now = p.frames_completed as f64 / el;
+            let done = base + p.frames_completed;
+            let remaining = total_frames.saturating_sub(done) as f64;
+            let _ = tx2.send(ExportProgress {
+                frames_done: done,
+                frames_total: total_frames,
+                fps: fps_now,
+                eta_secs: if fps_now > 0.0 { remaining / fps_now } else { 0.0 },
+                stage: stage2.clone(),
+            });
+        });
+        // Run the job on a worker so we can relay progress here.
+        let cancel2 = cancel.clone();
+        let handle = std::thread::Builder::new()
+            .name("pano-export".into())
+            .spawn(move || job.run(&cancel2))
+            .context("start export thread")?;
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(p) => {
+                    *shared.lock().unwrap() = p.clone();
+                    on_progress(&p);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if handle.is_finished() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        while let Ok(p) = rx.try_recv() {
+            on_progress(&p);
+        }
+        let res = handle
+            .join()
+            .map_err(|_| anyhow!("export thread crashed"))?
+            .map_err(|e| anyhow!("{e}"))?;
+        if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&part);
+            bail!("cancelled");
+        }
+        done_before += res.frames_processed;
+        frames_written += res.frames_processed;
+        last = Some(res);
+        parts.push(part);
+    }
+
+    if parts.len() > 1 {
+        on_progress(&ExportProgress {
+            frames_done: frames_written,
+            frames_total: total_frames,
+            stage: "Joining parts".into(),
+            ..Default::default()
+        });
+        concat_copy(&parts, &req.output, &cancel)?;
+        for p in &parts {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    let res = last.ok_or_else(|| anyhow!("nothing was exported"))?;
+    let elapsed = t0.elapsed().as_secs_f64();
+    Ok(ExportResult {
+        output: req.output.clone(),
+        frames: frames_written,
+        elapsed_secs: elapsed,
+        fps: frames_written as f64 / elapsed.max(1e-3),
+        gpu: res.gpu_name,
+        encoder: res.encoder_name,
+        decode_mode: res.decode_mode,
+        size_bytes: std::fs::metadata(&req.output).map(|m| m.len()).unwrap_or(0),
+    })
+}
+
+fn build_job(req: &ExportRequest, seg: &Segment, out: &Path) -> Result<StitchJob> {
+    let mut cal = req.calibration.clone();
+    cal.blend_width = BLEND_WIDTH;
+    let (quality, qv) = req.quality.reco();
+    let mut job = StitchJob::with_calibration(req.left.clone(), req.right.clone(), cal.clone(), out)
+        .resolution(req.width, req.height)
+        .quality(quality)
+        .quality_value(qv)
+        .blend_width(BLEND_WIDTH)
+        .audio(AudioMode::CopyFrom(0));
+    if let Some(off) = req.sync_offset {
+        job = job.sync_offset(off);
+    }
+    if let Some(enc) = &req.encoder {
+        job = job.encoder_name(enc);
+    }
+    if seg.start > 0.0 {
+        job = job.start_time(seg.start);
+    }
+    if seg.end.is_finite() {
+        job = job.end_time(seg.end);
+    }
+    if let Some(m) = req.max_frames {
+        job = job.max_frames(m);
+    }
+    match req.mode {
+        ViewMode::FullPitch => {
+            let v = req.full_pitch.expect("checked above");
+            job = job.on_session(move |session, _source| {
+                session.pipeline_mut().set_fov(v.fov);
+                // fov_degrees None: the session keeps our pipeline FOV and only
+                // clamps yaw/pitch, which are already inside the covered area.
+                session.set_panner(Box::new(FixedPanner {
+                    pose: ViewportPosition {
+                        yaw: v.yaw,
+                        pitch: v.pitch,
+                        fov_degrees: None,
+                    },
+                }));
+            });
+        }
+        ViewMode::Broadcast => {
+            let model = req.model.clone().expect("checked above");
+            let roi = cal.field_roi.clone();
+            job = job.lookahead(1.5).on_session(move |session, source| {
+                let info = source.info();
+                let is_10bit = source.gpu_pixel_format()
+                    == reco_core::render::renderer::GpuPixelFormat::P010;
+                let mut cfg = reco_autocam::AutocamConfig::new(&model)
+                    .with_tracking_mode(reco_autocam::TrackingMode::Field)
+                    .with_detection_interval(15)
+                    .with_10bit(is_10bit);
+                if let Some(r) = roi {
+                    cfg = cfg.with_field_roi(r);
+                }
+                match reco_autocam::setup_autocam(session, &cfg, info.fps as f32, source.is_gpu_resident()) {
+                    Ok(true) => log::info!("broadcast: AI tracking enabled"),
+                    Ok(false) => log::warn!("broadcast: detection unavailable in this decode mode"),
+                    Err(e) => log::error!("broadcast: tracking setup failed: {e}"),
+                }
+            });
+        }
+    }
+    Ok(job)
+}
+
+/// Join MP4 parts without re-encoding.
+pub fn concat_copy(parts: &[PathBuf], out: &Path, cancel: &AtomicBool) -> Result<()> {
+    let list = out.with_extension("concat.txt");
+    let mut s = String::new();
+    for p in parts {
+        let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        let mut ps = abs.to_string_lossy().replace('\\', "/");
+        if let Some(x) = ps.strip_prefix("//?/") {
+            ps = x.to_string();
+        }
+        s.push_str(&format!("file '{}'\n", ps.replace('\'', "'\\''")));
+    }
+    std::fs::write(&list, s)?;
+    let args: Vec<OsString> = vec![
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        list.clone().into_os_string(),
+        "-c".into(),
+        "copy".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        out.to_path_buf().into_os_string(),
+    ];
+    let r = media::run_ffmpeg(&args, 0.0, cancel, |_| {});
+    let _ = std::fs::remove_file(&list);
+    r
+}
+
+/// Check frames of an output for black borders. Returns, per sampled frame,
+/// the number of near-black pixels on the outermost 2-pixel border.
+pub fn black_border_check(video: &Path, samples: usize) -> Result<Vec<(f64, u32)>> {
+    let info = media::probe(video)?;
+    let mut out = Vec::new();
+    for i in 0..samples.max(1) {
+        let t = info.duration * (i as f64 + 0.5) / samples.max(1) as f64;
+        let img = media::grab_frame(video, t, info.width.min(1920))?;
+        let (w, h) = img.dimensions();
+        let mut n = 0u32;
+        for y in 0..h {
+            for x in 0..w {
+                if x < 2 || y < 2 || x >= w - 2 || y >= h - 2 {
+                    let p = img.get_pixel(x, y).0;
+                    if (p[0] as u32 + p[1] as u32 + p[2] as u32) < 24 {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        out.push((t, n));
+    }
+    Ok(out)
+}

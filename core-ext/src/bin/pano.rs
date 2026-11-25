@@ -1,0 +1,413 @@
+//! `pano`: command-line front end for panorama-core (testing, scripting and
+//! the end-to-end `run-all` check). The desktop app uses the same library.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use panorama_core::export::{ExportRequest, QualityPreset, Segment, ViewMode};
+use panorama_core::{calibrate, export, lens, media, prepare, suggest, sync, view};
+
+#[derive(Parser)]
+#[command(name = "pano", version, about = "Panorama Studio engine tools")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Probe video files.
+    Probe { files: Vec<PathBuf> },
+    /// Search the lens database.
+    LensSearch {
+        query: String,
+        #[arg(long, default_value_t = 0)]
+        width: u32,
+        #[arg(long, default_value_t = 0)]
+        height: u32,
+    },
+    /// Save the default (or a model's) lens preset scaled to a video.
+    LensPreset {
+        /// Video whose size to scale to.
+        video: PathBuf,
+        /// Phone model (default iPhone 13).
+        #[arg(long, default_value = "iPhone 13")]
+        model: String,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Join / normalise inputs.
+    Prepare {
+        #[arg(long, num_args = 1.., required = true)]
+        left: Vec<PathBuf>,
+        #[arg(long, num_args = 1.., required = true)]
+        right: Vec<PathBuf>,
+        #[arg(long)]
+        work: PathBuf,
+    },
+    /// Audio sync analysis.
+    Sync { left: PathBuf, right: PathBuf },
+    /// Calibrate with the default lens preset and audio sync.
+    Calibrate {
+        left: PathBuf,
+        right: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long, default_value_t = 6)]
+        frames: usize,
+        /// Use this sync offset (frames) instead of analysing audio.
+        #[arg(long, allow_hyphen_values = true)]
+        sync: Option<i64>,
+        #[arg(long, default_value = "iPhone 13")]
+        model: String,
+        /// Use the Nth ranked lens preset (0 = best) for both sides.
+        #[arg(long, default_value_t = 0)]
+        lens_rank: usize,
+        /// Ignore the phone model tag in the files and use --model.
+        #[arg(long)]
+        force_model: bool,
+    },
+    /// Solve the full-pitch view for an output size.
+    SolveView {
+        calibration: PathBuf,
+        #[arg(long, default_value_t = 3840)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+        /// Input video (for its size).
+        #[arg(long)]
+        video: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Render one stitched still at a timeline time.
+    Still {
+        left: PathBuf,
+        right: PathBuf,
+        calibration: PathBuf,
+        #[arg(long, default_value_t = 10.0)]
+        at: f64,
+        /// View JSON from solve-view; default = reco's default 16:9 view.
+        #[arg(long)]
+        view: Option<PathBuf>,
+        #[arg(long, default_value_t = 1920)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Export a video.
+    Export {
+        left: PathBuf,
+        right: PathBuf,
+        calibration: PathBuf,
+        #[arg(long, value_parser = ["full", "broadcast"], default_value = "full")]
+        mode: String,
+        #[arg(long)]
+        view: Option<PathBuf>,
+        #[arg(long)]
+        model: Option<PathBuf>,
+        #[arg(long, default_value_t = 3840)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+        /// Segments as start-end seconds, e.g. 10-70 (repeatable).
+        #[arg(long)]
+        segment: Vec<String>,
+        #[arg(long)]
+        max_frames: Option<u64>,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Suggest match start / end.
+    Suggest {
+        left: PathBuf,
+        right: PathBuf,
+        #[arg(long, allow_hyphen_values = true, default_value_t = 0)]
+        sync: i64,
+    },
+    /// Count black pixels on the borders of an output video.
+    CheckBlack {
+        video: PathBuf,
+        #[arg(long, default_value_t = 5)]
+        samples: usize,
+    },
+    /// List working H.264 encoders.
+    Encoders,
+}
+
+fn main() -> Result<()> {
+    panorama_core::init_cli_logging();
+    media::export_tool_dir_to_path();
+    let cli = Cli::parse();
+    let cancel = Arc::new(AtomicBool::new(false));
+    match cli.cmd {
+        Cmd::Probe { files } => {
+            for f in files {
+                println!("{}", serde_json::to_string_pretty(&media::probe(&f)?)?);
+            }
+        }
+        Cmd::LensSearch { query, width, height } => {
+            for c in lens::search(&query, width, height).into_iter().take(40) {
+                println!("{}", c.label());
+            }
+            println!("--- ranked main-lens presets for '{query}':");
+            for c in lens::ranked_for_model(&query, width.max(1), height.max(1)).into_iter().take(8) {
+                println!("{}", c.label());
+            }
+        }
+        Cmd::LensPreset { video, model, output } => {
+            let i = media::probe(&video)?;
+            let c = lens::preset_for_model(&model, i.width, i.height)
+                .with_context(|| format!("no profile for {model}"))?;
+            lens::save_profile(&c, &output)?;
+            println!(
+                "{} -> {} (fx={:.1} fy={:.1} cx={:.1} cy={:.1} d={:?})",
+                c.candidate.as_ref().map(|c| c.label()).unwrap_or_default(),
+                output.display(),
+                c.params.fx,
+                c.params.fy,
+                c.params.cx,
+                c.params.cy,
+                c.params.d
+            );
+        }
+        Cmd::Prepare { left, right, work } => {
+            let p = prepare::prepare_pair(
+                &left,
+                &right,
+                &prepare::PrepareOptions {
+                    work_dir: work,
+                    encoder: None,
+                },
+                &cancel,
+                |p| eprint!("\r{} {:5.1}%   ", p.stage, p.fraction * 100.0),
+            )?;
+            eprintln!();
+            println!("{}", serde_json::to_string_pretty(&p)?);
+        }
+        Cmd::Sync { left, right } => {
+            let fps = media::probe(&left)?.fps();
+            let t = std::time::Instant::now();
+            let r = sync::analyse(&left, &right, fps)?;
+            println!("{}", serde_json::to_string_pretty(&r)?);
+            eprintln!("sync took {:.1}s", t.elapsed().as_secs_f64());
+        }
+        Cmd::Calibrate {
+            left,
+            right,
+            output,
+            frames,
+            sync: sync_arg,
+            model,
+            lens_rank,
+            force_model,
+        } => {
+            let li = media::probe(&left)?;
+            let ri = media::probe(&right)?;
+            let off = match sync_arg {
+                Some(s) => s,
+                None => {
+                    let r = sync::analyse(&left, &right, li.fps())?;
+                    eprintln!(
+                        "sync: {:.3}s = {} frames, confidence {:.2} ({})",
+                        r.offset_secs, r.offset_frames, r.confidence, r.verdict
+                    );
+                    r.offset_frames
+                }
+            };
+            let pick = |tag: Option<&str>, w: u32, h: u32| -> Result<lens::LensChoice> {
+                let m = if force_model { model.as_str() } else { tag.unwrap_or(&model) };
+                let c = lens::ranked_for_model(m, w, h)
+                    .into_iter()
+                    .nth(lens_rank)
+                    .context("no lens profile")?;
+                Ok(lens::LensChoice { params: lens::scale_to(&lens::load(&c)?, w, h), candidate: Some(c) })
+            };
+            let ll = pick(li.model.as_deref(), li.width, li.height)?;
+            let rl = pick(ri.model.as_deref(), ri.width, ri.height)?;
+            eprintln!(
+                "lenses: left {} / right {}",
+                ll.candidate.as_ref().map(|c| c.label()).unwrap_or_default(),
+                rl.candidate.as_ref().map(|c| c.label()).unwrap_or_default()
+            );
+            let out = calibrate::calibrate(&calibrate::CalibrateRequest {
+                left,
+                right,
+                left_lens: ll.params,
+                right_lens: rl.params,
+                sync_offset_frames: off,
+                num_frames: frames,
+                skip_start_secs: 0.0,
+                skip_end_secs: 0.0,
+                field_roi: None,
+            })?;
+            calibrate::save(&out.calibration, &output)?;
+            eprintln!(
+                "calibrated in {:.1}s: confidence {:.2}, {} matches over {} frames, error {:?}",
+                out.elapsed_secs, out.confidence, out.total_matches, out.frames_used, out.mean_error_px
+            );
+        }
+        Cmd::SolveView {
+            calibration,
+            width,
+            height,
+            video,
+            output,
+        } => {
+            let cal = calibrate::load(&calibration)?;
+            let i = media::probe(&video)?;
+            let t = std::time::Instant::now();
+            let v = view::solve_full_pitch(
+                &cal,
+                i.width,
+                i.height,
+                &view::SolveOptions {
+                    aspect: width as f32 / height as f32,
+                    field_roi: cal.field_roi.clone(),
+                    ..Default::default()
+                },
+            )?;
+            std::fs::write(&output, serde_json::to_string_pretty(&v)?)?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+            eprintln!("solved in {:.1}s", t.elapsed().as_secs_f64());
+        }
+        Cmd::Still {
+            left,
+            right,
+            calibration,
+            at,
+            view: view_file,
+            width,
+            height,
+            output,
+        } => {
+            let cal = calibrate::load(&calibration)?;
+            let li = media::probe(&left)?;
+            let ri = media::probe(&right)?;
+            let tl = sync::Timeline {
+                offset_frames: cal.sync_offset,
+                fps: li.fps(),
+                left_duration: li.duration,
+                right_duration: ri.duration,
+            };
+            let mut s = panorama_core::preview::PreviewSession::open(&left, &right, tl, Some(&cal), width, height)?;
+            s.seek(at)?;
+            let pose = match view_file {
+                Some(f) => {
+                    let v: view::FullPitchView = serde_json::from_slice(&std::fs::read(f)?)?;
+                    panorama_core::preview::Pose {
+                        yaw: v.yaw,
+                        pitch: v.pitch,
+                        fov: v.fov,
+                    }
+                }
+                None => panorama_core::preview::Pose {
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    fov: 75.0,
+                },
+            };
+            let (px, w, h) = s.stitched_rgba(pose)?;
+            view::save_rgba(&px, w, h, &output)?;
+            let c = view::coverage_of(&px, w, h);
+            println!("{} ({} black pixels)", output.display(), c.total);
+        }
+        Cmd::Export {
+            left,
+            right,
+            calibration,
+            mode,
+            view: view_file,
+            model,
+            width,
+            height,
+            segment,
+            max_frames,
+            output,
+        } => {
+            let cal = calibrate::load(&calibration)?;
+            let full_pitch = match view_file {
+                Some(f) => Some(serde_json::from_slice(&std::fs::read(f)?)?),
+                None => None,
+            };
+            let segments = segment
+                .iter()
+                .map(|s| parse_segment(s))
+                .collect::<Result<Vec<_>>>()?;
+            let req = ExportRequest {
+                left,
+                right,
+                calibration: cal,
+                sync_offset: None,
+                mode: if mode == "broadcast" {
+                    ViewMode::Broadcast
+                } else {
+                    ViewMode::FullPitch
+                },
+                width,
+                height,
+                quality: QualityPreset::Standard,
+                encoder: None,
+                segments,
+                output,
+                full_pitch,
+                model,
+                max_frames,
+            };
+            let r = export::run_export(&req, cancel.clone(), |p| {
+                eprint!(
+                    "\r{} {}/{} frames  {:.1} fps  ETA {:.0}s   ",
+                    p.stage, p.frames_done, p.frames_total, p.fps, p.eta_secs
+                );
+            })?;
+            eprintln!();
+            println!("{}", serde_json::to_string_pretty(&r)?);
+        }
+        Cmd::Suggest { left, right, sync: off } => {
+            let li = media::probe(&left)?;
+            let ri = media::probe(&right)?;
+            let tl = sync::Timeline {
+                offset_frames: off,
+                fps: li.fps(),
+                left_duration: li.duration,
+                right_duration: ri.duration,
+            };
+            let t = std::time::Instant::now();
+            let mut s = suggest::suggest(&left, &right, &tl, &cancel)?;
+            s.activity.clear();
+            println!("{}", serde_json::to_string_pretty(&s)?);
+            eprintln!("analysis took {:.1}s", t.elapsed().as_secs_f64());
+        }
+        Cmd::CheckBlack { video, samples } => {
+            for (t, n) in export::black_border_check(&video, samples)? {
+                println!("t={t:8.1}s  black border pixels: {n}");
+            }
+        }
+        Cmd::Encoders => {
+            for e in media::available_h264_encoders() {
+                println!("{e}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_segment(s: &str) -> Result<Segment> {
+    let (a, b) = s.split_once('-').context("segment must look like START-END")?;
+    let start: f64 = a.trim().parse()?;
+    let end: f64 = b.trim().parse()?;
+    if end <= start {
+        bail!("segment end must be after start: {s}");
+    }
+    Ok(Segment { start, end })
+}
+
+#[allow(dead_code)]
+fn exists(p: &Path) -> bool {
+    p.exists()
+}

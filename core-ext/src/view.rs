@@ -1,0 +1,487 @@
+//! Rendering helpers on top of reco's `StitchRenderer`:
+//!
+//! * [`Renderer`]: render a stitched RGBA frame from two YUV frames at a
+//!   given pose (used for previews and analysis).
+//! * [`solve_full_pitch`]: find the widest fixed virtual-camera pose for a
+//!   given output aspect that shows **no empty (black) canvas at all**. This is
+//!   the engine-level answer to the "bow-tie" wedges: instead of rendering a
+//!   16:9 view that includes areas neither camera saw and cropping afterwards,
+//!   we ask reco's renderer for exactly the largest fully-covered view.
+//!
+//! Coverage is measured by rendering flat grey frames through the real
+//! stitch shader and counting pixels that stay black, so it automatically
+//! accounts for lens model, plane layout and blending.
+
+use anyhow::{Result, anyhow};
+use reco_core::calibration::{FieldRoi, MatchCalibration};
+use reco_core::gpu::GpuContext;
+use reco_core::render::planes::YuvPlanes;
+use reco_core::render::renderer::InputFormat;
+use reco_core::render::stitch_renderer::StitchRenderer;
+use reco_core::render::viewport::ViewportConfig;
+use reco_core::source::YuvFrame;
+use serde::{Deserialize, Serialize};
+
+/// Seam blend width used everywhere (matches reco CLI default).
+pub const BLEND_WIDTH: f32 = 0.15;
+
+/// Stitch renderer with synchronous RGBA readback.
+pub struct Renderer {
+    inner: StitchRenderer,
+    width: u32,
+    height: u32,
+    in_w: u32,
+    in_h: u32,
+}
+
+impl Renderer {
+    /// Create a renderer for `out_w`x`out_h` output from `in_w`x`in_h` inputs.
+    pub fn new(cal: &MatchCalibration, out_w: u32, out_h: u32, in_w: u32, in_h: u32) -> Result<Self> {
+        let gpu = GpuContext::new_blocking().map_err(|e| anyhow!("graphics card init failed: {e}"))?;
+        Self::with_gpu(gpu, cal, out_w, out_h, in_w, in_h)
+    }
+
+    /// Like [`Renderer::new`] with an existing GPU context.
+    pub fn with_gpu(
+        gpu: GpuContext,
+        cal: &MatchCalibration,
+        out_w: u32,
+        out_h: u32,
+        in_w: u32,
+        in_h: u32,
+    ) -> Result<Self> {
+        let viewport = ViewportConfig {
+            width: out_w,
+            height: out_h,
+            blend_width: BLEND_WIDTH,
+            rig_tilt: cal.rig_tilt as f32,
+            rig_roll: cal.rig_roll as f32,
+            lens_correction_amount: cal.lens_correction_amount,
+            ..Default::default()
+        };
+        let inner = StitchRenderer::new(
+            cal.clone(),
+            gpu,
+            viewport,
+            in_w,
+            in_h,
+            reco_core::wgpu::TextureFormat::Rgba8Unorm,
+            InputFormat::Yuv420p,
+        )
+        .map_err(|e| anyhow!("stitch renderer: {e}"))?;
+        Ok(Self {
+            inner,
+            width: out_w,
+            height: out_h,
+            in_w,
+            in_h,
+        })
+    }
+
+    /// Output size.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Input size expected.
+    pub fn input_size(&self) -> (u32, u32) {
+        (self.in_w, self.in_h)
+    }
+
+    /// Set the vertical field of view (degrees).
+    pub fn set_fov(&mut self, fov: f32) {
+        self.inner.pipeline_mut().set_fov(fov);
+    }
+
+    /// Current vertical field of view (degrees).
+    pub fn fov(&self) -> f32 {
+        self.inner.pipeline().fov()
+    }
+
+    /// reco's own maximum "no black" vertical FOV estimate.
+    pub fn reco_max_fov(&self) -> f32 {
+        self.inner.max_fov_degrees()
+    }
+
+    /// Render and read back RGBA synchronously.
+    pub fn render(&mut self, left: &YuvFrame, right: &YuvFrame, yaw: f32, pitch: f32) -> Result<Vec<u8>> {
+        let l = YuvPlanes {
+            y: &left.y,
+            u: &left.u,
+            v: &left.v,
+        };
+        let r = YuvPlanes {
+            y: &right.y,
+            u: &right.u,
+            v: &right.v,
+        };
+        // The readback is triple-buffered; render once then drain the
+        // pipeline, keeping the newest frame.
+        let mut last: Option<Vec<u8>> = None;
+        if let Some(d) = self
+            .inner
+            .render_and_readback_rgba(&l, &r, yaw, pitch)
+            .map_err(|e| anyhow!("render: {e}"))?
+        {
+            last = Some(d.to_vec());
+        }
+        while let Some(d) = self.inner.flush_rgba().map_err(|e| anyhow!("readback: {e}"))? {
+            last = Some(d.to_vec());
+        }
+        last.ok_or_else(|| anyhow!("renderer returned no frame"))
+    }
+}
+
+/// A flat test frame (uniform luma) of the given size.
+pub fn flat_frame(w: u32, h: u32, luma: u8) -> YuvFrame {
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    YuvFrame {
+        y: vec![luma; (w * h) as usize],
+        u: vec![128; (cw * ch) as usize],
+        v: vec![128; (cw * ch) as usize],
+        width: w,
+        height: h,
+        timestamp_us: 0,
+    }
+}
+
+/// Frame with the field polygon painted bright and everything else dark.
+pub fn roi_mask_frame(w: u32, h: u32, poly: &[[f64; 2]]) -> YuvFrame {
+    let mut f = flat_frame(w, h, 40);
+    if poly.len() >= 3 {
+        for y in 0..h {
+            let ny = (y as f64 + 0.5) / h as f64;
+            for x in 0..w {
+                let nx = (x as f64 + 0.5) / w as f64;
+                if reco_core::projection::point_in_polygon([nx, ny], poly) {
+                    f.y[(y * w + x) as usize] = 235;
+                }
+            }
+        }
+    }
+    f
+}
+
+/// Pixel-coverage statistics for one rendered view.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Coverage {
+    /// Black pixels in the top half.
+    pub top: u32,
+    /// Black pixels in the bottom half.
+    pub bottom: u32,
+    /// Black pixels in the left half.
+    pub left: u32,
+    /// Black pixels in the right half.
+    pub right: u32,
+    /// Total black pixels.
+    pub total: u32,
+}
+
+/// Count near-black pixels in an RGBA buffer.
+pub fn coverage_of(rgba: &[u8], w: u32, h: u32) -> Coverage {
+    let mut c = Coverage::default();
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let s = rgba[i] as u32 + rgba[i + 1] as u32 + rgba[i + 2] as u32;
+            if s < 24 {
+                c.total += 1;
+                if y < h / 2 {
+                    c.top += 1;
+                } else {
+                    c.bottom += 1;
+                }
+                if x < w / 2 {
+                    c.left += 1;
+                } else {
+                    c.right += 1;
+                }
+            }
+        }
+    }
+    c
+}
+
+/// Result of [`solve_full_pitch`].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct FullPitchView {
+    /// Yaw (radians).
+    pub yaw: f32,
+    /// Pitch (radians).
+    pub pitch: f32,
+    /// Vertical FOV (degrees), already including the safety margin.
+    pub fov: f32,
+    /// Largest FOV with zero black pixels found by the search (degrees).
+    pub max_fov: f32,
+    /// Output aspect ratio (width / height).
+    pub aspect: f32,
+    /// Fraction of the field outline's pixels touching the left/right edge
+    /// of the view (0 = whole field width visible), when an outline is known.
+    pub field_cut_left: Option<f32>,
+    /// See `field_cut_left`.
+    pub field_cut_right: Option<f32>,
+}
+
+/// Options for [`solve_full_pitch`].
+#[derive(Debug, Clone)]
+pub struct SolveOptions {
+    /// Output aspect (width / height), e.g. 3840/1080.
+    pub aspect: f32,
+    /// Analysis render width (pixels). 640 is plenty.
+    pub analysis_width: u32,
+    /// Shrink the found FOV by this fraction to stay clear of the coverage
+    /// boundary (reco clamps the pose against its own, slightly
+    /// conservative, boundary at encode time).
+    pub safety: f32,
+    /// Field outline to centre on (optional).
+    pub field_roi: Option<FieldRoi>,
+}
+
+impl Default for SolveOptions {
+    fn default() -> Self {
+        Self {
+            aspect: 3840.0 / 1080.0,
+            analysis_width: 640,
+            safety: 0.025,
+            field_roi: None,
+        }
+    }
+}
+
+/// Find the widest fully-covered fixed view for an output aspect ratio.
+///
+/// `in_w`/`in_h` is the input video size. The calibration's rig tilt/roll
+/// are honoured (they are applied identically at encode time).
+pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &SolveOptions) -> Result<FullPitchView> {
+    let aw = opts.analysis_width.max(64);
+    let ah = ((aw as f32 / opts.aspect).round() as u32).max(16) & !1;
+    let mut r = Renderer::new(cal, aw, ah, in_w, in_h)?;
+    let white = flat_frame(in_w, in_h, 180);
+
+    let mut eval = |r: &mut Renderer, yaw: f32, pitch: f32, fov: f32| -> Result<Coverage> {
+        r.set_fov(fov);
+        let px = r.render(&white, &white, yaw, pitch)?;
+        Ok(coverage_of(&px, aw, ah))
+    };
+
+    // Balance a pose for a fixed FOV: bisection on pitch so the black area
+    // above equals the black area below, then the same for yaw left/right.
+    let balance = |r: &mut Renderer,
+                   eval: &mut dyn FnMut(&mut Renderer, f32, f32, f32) -> Result<Coverage>,
+                   fov: f32,
+                   mut yaw: f32,
+                   mut pitch: f32|
+     -> Result<(f32, f32, Coverage)> {
+        for _ in 0..3 {
+            pitch = bisect(-1.2, 1.2, |p| {
+                let c = eval(r, yaw, p, fov)?;
+                Ok(c.top as f32 - c.bottom as f32)
+            })?
+            .unwrap_or(pitch);
+            yaw = bisect(-1.2, 1.2, |y| {
+                let c = eval(r, y, pitch, fov)?;
+                Ok(c.right as f32 - c.left as f32)
+            })?
+            .unwrap_or(yaw);
+        }
+        let c = eval(r, yaw, pitch, fov)?;
+        Ok((yaw, pitch, c))
+    };
+
+    // Binary search on FOV: largest with zero black after balancing.
+    let (mut lo, mut hi) = (5.0f32, 120.0f32);
+    let (mut best_yaw, mut best_pitch) = (0.0f32, 0.0f32);
+    let mut found = false;
+    // Make sure the low end is feasible.
+    let (y0, p0, c0) = balance(&mut r, &mut eval, lo, 0.0, 0.0)?;
+    if c0.total == 0 {
+        best_yaw = y0;
+        best_pitch = p0;
+        found = true;
+    }
+    if !found {
+        return Err(anyhow!(
+            "could not find any view without empty areas - check the calibration (the two cameras may not overlap)"
+        ));
+    }
+    for _ in 0..14 {
+        let mid = 0.5 * (lo + hi);
+        let (y, p, c) = balance(&mut r, &mut eval, mid, best_yaw, best_pitch)?;
+        if c.total == 0 {
+            lo = mid;
+            best_yaw = y;
+            best_pitch = p;
+        } else {
+            hi = mid;
+        }
+        if hi - lo < 0.05 {
+            break;
+        }
+    }
+    let max_fov = lo;
+    let fov = max_fov * (1.0 - opts.safety);
+    // Re-centre at the final FOV (there is now a little slack).
+    let (mut yaw, mut pitch, _) = balance(&mut r, &mut eval, fov, best_yaw, best_pitch)?;
+
+    // Field outline: use the vertical slack to centre on the field, and
+    // report whether the field is cut at the sides.
+    let mut cut = (None, None);
+    if let Some(roi) = &opts.field_roi
+        && roi.left.len() >= 3
+        && roi.right.len() >= 3
+    {
+        let lm = roi_mask_frame(in_w, in_h, &roi.left);
+        let rm = roi_mask_frame(in_w, in_h, &roi.right);
+        // Pitch range that keeps zero black at this FOV.
+        let feasible = |r: &mut Renderer, p: f32| -> Result<bool> {
+            r.set_fov(fov);
+            let px = r.render(&white, &white, yaw, p)?;
+            Ok(coverage_of(&px, aw, ah).total == 0)
+        };
+        let mut pmin = pitch;
+        while pmin > pitch - 0.3 && feasible(&mut r, pmin - 0.005)? {
+            pmin -= 0.005;
+        }
+        let mut pmax = pitch;
+        while pmax < pitch + 0.3 && feasible(&mut r, pmax + 0.005)? {
+            pmax += 0.005;
+        }
+        // Choose the pitch that shows the most field pixels.
+        let mut best = (pitch, 0u64);
+        let steps = (((pmax - pmin) / 0.005).round() as i32).max(0);
+        for i in 0..=steps {
+            let p = pmin + i as f32 * 0.005;
+            r.set_fov(fov);
+            let px = r.render(&lm, &rm, yaw, p)?;
+            let n = px.chunks_exact(4).filter(|c| c[0] as u32 + c[1] as u32 + c[2] as u32 > 450).count() as u64;
+            if n > best.1 {
+                best = (p, n);
+            }
+        }
+        pitch = best.0;
+        r.set_fov(fov);
+        let px = r.render(&lm, &rm, yaw, pitch)?;
+        let col_frac = |x: u32| -> f32 {
+            let mut n = 0;
+            for y in 0..ah {
+                let i = ((y * aw + x) * 4) as usize;
+                if px[i] as u32 + px[i + 1] as u32 + px[i + 2] as u32 > 450 {
+                    n += 1;
+                }
+            }
+            n as f32 / ah as f32
+        };
+        cut = (Some(col_frac(0)), Some(col_frac(aw - 1)));
+        // Keep yaw consistent with the balanced value.
+        yaw = yaw.clamp(-1.2, 1.2);
+    }
+
+    Ok(FullPitchView {
+        yaw,
+        pitch,
+        fov,
+        max_fov,
+        aspect: opts.aspect,
+        field_cut_left: cut.0,
+        field_cut_right: cut.1,
+    })
+}
+
+/// Bisection for the zero crossing of an increasing-or-decreasing function.
+/// Returns `None` when there is no sign change in `[a, b]`.
+fn bisect(a: f32, b: f32, mut f: impl FnMut(f32) -> Result<f32>) -> Result<Option<f32>> {
+    let (mut lo, mut hi) = (a, b);
+    let mut flo = f(lo)?;
+    let fhi = f(hi)?;
+    if flo == 0.0 && fhi == 0.0 {
+        return Ok(Some(0.5 * (a + b)));
+    }
+    if flo.signum() == fhi.signum() && flo != 0.0 && fhi != 0.0 {
+        return Ok(None);
+    }
+    for _ in 0..22 {
+        let mid = 0.5 * (lo + hi);
+        let fm = f(mid)?;
+        if fm == 0.0 {
+            // Flat zero region: keep narrowing toward its middle.
+            let left = bisect_edge(lo, mid, &mut f, flo)?;
+            let right = bisect_edge(mid, hi, &mut f, fm)?;
+            return Ok(Some(0.5 * (left + right)));
+        }
+        if fm.signum() == flo.signum() {
+            lo = mid;
+            flo = fm;
+        } else {
+            hi = mid;
+        }
+        if hi - lo < 1e-4 {
+            break;
+        }
+    }
+    Ok(Some(0.5 * (lo + hi)))
+}
+
+/// Find where `f` stops/starts being exactly zero between `a` and `b`.
+fn bisect_edge(a: f32, b: f32, f: &mut impl FnMut(f32) -> Result<f32>, fa: f32) -> Result<f32> {
+    let (mut lo, mut hi) = (a, b);
+    let a_zero = fa == 0.0;
+    for _ in 0..14 {
+        let mid = 0.5 * (lo + hi);
+        let z = f(mid)? == 0.0;
+        if z == a_zero {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(0.5 * (lo + hi))
+}
+
+/// Encode an RGBA buffer as JPEG.
+pub fn rgba_to_jpeg(rgba: &[u8], w: u32, h: u32, quality: u8) -> Result<Vec<u8>> {
+    let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut out = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+    enc.encode(&rgb, w, h, image::ExtendedColorType::Rgb8)?;
+    Ok(out)
+}
+
+/// Save an RGBA buffer as PNG or JPEG (by extension).
+pub fn save_rgba(rgba: &[u8], w: u32, h: u32, path: &std::path::Path) -> Result<()> {
+    let img = image::RgbaImage::from_raw(w, h, rgba.to_vec()).ok_or_else(|| anyhow!("bad buffer"))?;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    image::DynamicImage::ImageRgba8(img).to_rgb8().save(path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bisect_finds_crossing() {
+        let r = bisect(-1.0, 1.0, |x| Ok(x - 0.3)).unwrap().unwrap();
+        assert!((r - 0.3).abs() < 1e-3);
+        assert!(bisect(0.0, 1.0, |x| Ok(x + 5.0)).unwrap().is_none());
+    }
+
+    #[test]
+    fn bisect_centres_flat_zero_region() {
+        // Zero between -0.2 and 0.4: answer should be ~0.1.
+        let f = |x: f32| Ok(if x < -0.2 { x + 0.2 } else if x > 0.4 { x - 0.4 } else { 0.0 });
+        let r = bisect(-1.0, 1.0, f).unwrap().unwrap();
+        assert!((r - 0.1).abs() < 0.01, "{r}");
+    }
+
+    #[test]
+    fn coverage_counts_quadrants() {
+        let (w, h) = (4u32, 2u32);
+        let mut px = vec![255u8; (w * h * 4) as usize];
+        // Black top-left pixel.
+        px[0..4].copy_from_slice(&[0, 0, 0, 255]);
+        let c = coverage_of(&px, w, h);
+        assert_eq!((c.total, c.top, c.left, c.bottom, c.right), (1, 1, 1, 0, 0));
+    }
+}
