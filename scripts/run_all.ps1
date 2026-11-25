@@ -7,7 +7,7 @@ $root = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'setup-env.ps1')
 Push-Location $root
 cargo build --release -p panorama-core
-if (-not $?) { Pop-Location; exit 1 }
+if ($LASTEXITCODE -ne 0) { Pop-Location; exit 1 }
 $full = if ($env:PANO_FULL_DIR) { $env:PANO_FULL_DIR } else { Join-Path $root 'test-footage\full' }
 $max = if ($env:PANO_MAX_SECS) { $env:PANO_MAX_SECS } else { '0' }
 $runArgs = @((Join-Path $root 'test-footage\short'), $full, '--work', (Join-Path $root 'out'), '--report', (Join-Path $root 'docs\report.md'), '--max-secs', $max)

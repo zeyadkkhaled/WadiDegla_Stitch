@@ -111,10 +111,23 @@ jobs:
       - name: Install FFmpeg + ONNX Runtime (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install ffmpeg pkg-config dylibbundler
-          curl -sL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-osx-${{ matrix.ort_arch }}-${ORT_VERSION}.tgz" -o /tmp/ort.tgz
-          tar xzf /tmp/ort.tgz -C /tmp
-          echo "ORT_LIB=$(find /tmp/onnxruntime-* -name 'libonnxruntime.*.dylib' -not -type l | head -1)" >> "$GITHUB_ENV"
+          # ffmpeg@8: reco's ffmpeg-next 8.1 bindings target FFmpeg 8.x
+          # (plain `ffmpeg` is 9.x on Homebrew now).
+          brew install ffmpeg@8 pkg-config dylibbundler
+          ff="$(brew --prefix ffmpeg@8)"
+          echo "PKG_CONFIG_PATH=$ff/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "$ff/bin" >> "$GITHUB_PATH"
+          # ONNX Runtime from NuGet (its GitHub release downloads are gone).
+          curl -sSfL "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ORT_VERSION}/microsoft.ml.onnxruntime.${ORT_VERSION}.nupkg" -o /tmp/ort.nupkg
+          mkdir -p /tmp/ort && unzip -q /tmp/ort.nupkg 'runtimes/osx*/*' -d /tmp/ort || true
+          rid=${{ matrix.ort_arch == 'arm64' && 'osx-arm64' || 'osx-x64' }}
+          lib=$(find "/tmp/ort/runtimes/$rid" -name 'libonnxruntime*.dylib' -not -type l 2>/dev/null | head -1)
+          if [ -n "$lib" ]; then
+            echo "ORT_LIB=$lib" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No ONNX Runtime for $rid in NuGet ${ORT_VERSION}; Broadcast view will be unavailable on this build"
+            ls -R /tmp/ort/runtimes || true
+          fi
 
       - name: AI model
         shell: bash
@@ -123,7 +136,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/models"
           gh release download v0.5.2 --repo reco-project/video-stitcher --pattern yolo26n.onnx --dir "$RUNNER_TEMP/models"
-          echo "3f6e5b6c9adaaf7f033810526f12826557e92fafaffa6df2d0ed06512f5e3821  $RUNNER_TEMP/models/yolo26n.onnx" | shasum -a 256 -c
+          sum=$(command -v sha256sum >/dev/null && echo "sha256sum" || echo "shasum -a 256")
+          echo "3f6e5b6c9adaaf7f033810526f12826557e92fafaffa6df2d0ed06512f5e3821  $RUNNER_TEMP/models/yolo26n.onnx" | $sum -c
           echo "MODEL_PATH=$RUNNER_TEMP/models/yolo26n.onnx" >> "$GITHUB_ENV"
 
       - name: Stage bundled files
