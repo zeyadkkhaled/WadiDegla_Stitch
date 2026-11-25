@@ -184,10 +184,18 @@ jobs:
         working-directory: app
         env:
           RUSTFLAGS: "-C link-arg=-Wl,-rpath,@executable_path/../Frameworks"
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: npx tauri build --target ${{ matrix.target }} --bundles app -- --no-default-features --features load-dynamic
+          S_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          S_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          S_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          # Tauri code-signs whenever these variables exist, even empty:
+          # only export them when the secrets are configured.
+          if [ -n "$S_APPLE_CERTIFICATE" ]; then
+            export APPLE_CERTIFICATE="$S_APPLE_CERTIFICATE"
+            export APPLE_CERTIFICATE_PASSWORD="$S_APPLE_CERTIFICATE_PASSWORD"
+            export APPLE_SIGNING_IDENTITY="$S_APPLE_SIGNING_IDENTITY"
+          fi
+          npx tauri build --target ${{ matrix.target }} --bundles app -- --no-default-features --features load-dynamic
 
       # Homebrew's FFmpeg dylibs are linked by absolute path; copy them into
       # the bundle and rewrite install names so the app runs on Macs without
