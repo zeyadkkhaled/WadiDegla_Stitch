@@ -20,3 +20,8 @@ Each item: the question, the default chosen so work could continue.
    it starts working the moment the repo (or a separate public releases repo) is public. See `docs/RELEASE.md`.
 6. **Branding.** Placeholder name "Panorama Studio", green accent, "PS" logo - all in `app/src/theme.ts`
    (+ `productName` / `identifier` in `app/src-tauri/tauri.conf.json` and `app/icon.svg` -> `npx tauri icon`).
+7. **Disk clean-up on this machine** (D: had < 10 GB free). Safe to delete when no longer needed:
+   `out/` (5.6 GB, end-to-end outputs + converted copies), `D:\PanoramaStudioTest\` (app test library and exports),
+   `work/` (scratch), and the ~1 GB of AVIF test images cargo checked out with a reco dependency under
+   `D:\dev\cargo\git\checkouts\mp4parse-rust-*\*\mp4parse\av1-avif` and `...\link-u-avif-sample-images`
+   (a safety check stopped me from deleting those myself).

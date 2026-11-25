@@ -120,6 +120,18 @@ right 51:20 720p29.97 HEVC rotated 180° (iPhone 14 Pro), right phone started 13
 | Black borders | 0 empty-canvas border pixels in 10 + 6 sampled frames. |
 | Start/end suggestion | 4:33 - 36:42 vs. reality (left phone re-aimed ~4:15-4:30, right phone covered at 36:42): within 30 s. |
 
+### CI release (added 2026-11-26)
+
+`v0.1.0` was published by GitHub Actions after five runs that fixed, in order: no `shasum` on the Windows runner;
+ONNX Runtime macOS downloads gone from GitHub (now taken from NuGet); Homebrew `ffmpeg` is 9.x (pinned `ffmpeg@8`,
+`ffmpeg@7` fallback on Intel runners); macOS `sha256sum` cannot check from stdin; Tauri tried to code-sign because
+empty Apple secrets were exported; missing updater key in the macOS bundle step.
+Release https://github.com/zeyadkkhaled/WadiDegla_Stitch/releases/tag/v0.1.0 contains the Windows installer (83 MB),
+macOS arm64 / x86_64 DMGs (47 / 60 MB), signed updater archives, `latest.json` (windows-x86_64, darwin-aarch64,
+darwin-x86_64), the source zip, and the `updater` feed (`latest.json`, `latest-beta.json`).
+Note: the `v0.1.0` tag predates the broadcast coverage fix and a few small UI fixes; tag `v0.1.1` to ship them
+(`docs/RELEASE.md`). The macOS builds are untested on a real Mac.
+
 ### What's done
 All five phases: engine extensions with no engine patches, end-to-end CLI + report, the desktop wizard,
 installer, signed auto-update (demonstrated locally), CI release workflow, user/install/release docs.
@@ -135,7 +147,8 @@ installer, signed auto-update (demonstrated locally), CI release workflow, user/
 - Full-pitch view is a perspective projection limited by the narrow overlap "waist" at the seam
   (~42° vertical FOV): the sky at the top and the near-side railing in the bottom corners remain partly visible.
   A cylindrical projection would do better (BACKLOG).
-- Broadcast view in dev builds runs ONNX Runtime on CPU (~22 fps); release builds ship DirectML.
+- Broadcast view: reco's own clamp let the AI camera show the empty wedge below the seam; fixed with a measured
+  coverage table (`SafePanner`). Dev builds run ONNX Runtime on CPU (~20 fps); release builds ship DirectML.
 - Start/end suggestion is motion based (not detector based); half-time detection is validated only on
   synthetic data because the test footage has a single half.
 - The native file dialogs and drag-drop were not automated in testing (same backend commands were called).
