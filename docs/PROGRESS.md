@@ -42,7 +42,7 @@ All in `panorama-core` (library) + `pano` CLI. **No changes to `engine/`** (see 
 | Sync with confidence | 8 kHz audio of the **whole** recording, coarse (1 kHz) + fine FFT correlation of 3-5 templates spread over the left clip using reco's correlator; agreement -> confidence; drift estimate. Manual override stored per match. | Short: -0.441 s (-13 fr), conf 1.00. **Full: +814.402 s (24,408 fr) - right phone started 13.6 min earlier**; 5 estimates within 4 ms, drift 0.18 ms/min, conf 0.95, 12 s. (reco's own sync only reads 60 s and cannot find this.) |
 | Full-pitch view, no black areas | **Engine-level, no crop pass**: `view::solve_full_pitch` renders flat grey frames through reco's real stitch shader and searches the virtual camera (yaw fixed to the centre of the picture / field outline, pitch balanced, FOV maximised by bisection) so the output aspect (default 3840x1080) contains **zero** uncovered pixels; 2.5 % safety margin. Export holds that pose with a fixed `Panner` via `StitchJob::on_session`. Free yaw was tried first and rejected: it slid the view sideways to dodge the narrow "waist" at the seam and lost half the pitch. Cylindrical projection exists in reco but is not wired into the stitcher (noted in BACKLOG). | Short: FOV 42.6°, full: 41.8°, solve 1-2 s. Empty-canvas border pixels: **0** in every sampled frame of both outputs (old 16:9 stitch: ~5,250 per frame). Railing almost entirely gone, both goals in frame. |
 | Output sizes | 3840x1080 (default), 2560x720, 1920x540, 1920x1080 letterbox (32:9 render padded, `pad_to`). | |
-| Broadcast view (bonus) | reco `--tracking field` via `setup_autocam` + 1.5 s lookahead; reco clamps the pose to its coverage boundary. | Short: 22 fps (ORT on CPU in dev build). No empty canvas (dark pixels found were shadows under the railing, verified by eye). |
+| Broadcast view (bonus) | reco `--tracking field` via `setup_autocam` + 1.5 s lookahead. **Correction (end of day):** reco's own coverage clamp is not enough - the stricter border check in `run-all` found the AI camera dipping into the empty wedge below the seam (up to 1,692 empty-canvas border pixels per frame on the full match). Fixed with `SafePanner`: reco's `FieldPanner` wrapped so every pose is clamped to a `CoverageTable` (safe pitch range per FOV x yaw, measured once per export with the flat-frame renderer, ~35 s). | Full match, 5 min: max 76 flagged pixels, all dark railing shadow on inspection; 19-22 fps (ORT on CPU in dev builds; release builds ship DirectML). |
 | Start/end suggestion | 1 fps key-frame proxy (192x108). Camera-motion events classified as **re-aim** (framing changed) vs **bump** (framing returns); longest steady stretch between re-aims; quiet lead-in/tail (<40 % of median activity for >=2 min) trimmed; quiet >=8 min inside = half-time. Never trims automatically. | Full match: **4:33 - 36:42**. Checked by eye: left phone re-aimed at ~4:15-4:30, right phone covered by a finger at 36:42, play runs throughout -> both within 30 s. First version (relative activity threshold) wrongly reported an 11-min "half-time" during play; rewritten. 66 s for 37 min. |
 | Tests / end-to-end | 23 unit tests (`cargo test -p panorama-core`). `scripts/run_all.{ps1,sh}` -> `pano run-all` -> `docs/report.md`. | |
 
@@ -105,3 +105,43 @@ stale error after switching venue mode.
   `docs/RELEASE.md` are added. `docs/INSTALL.md` explains SmartScreen / Gatekeeper for unsigned builds.
 - **Startup self-check**: GPU, working encoders (hardware vs software), free space on output + library
   drives (warn < 30 GB), AI model. **Export diagnostics** zips logs, settings, match/venue JSON, job list.
+
+## Phase 5 - Full-match test & hand-off (2026-11-25)
+
+Full match = 1st half of Wadi Degla SC W vs Pyramids FC W (20 Nov 2026): left 36:48 1080p59.94 H.264,
+right 51:20 720p29.97 HEVC rotated 180° (iPhone 14 Pro), right phone started 13 min 34 s earlier.
+
+| Check | Result |
+|---|---|
+| Total processing (app, this laptop) | prepare+sync+suggest ~13 min, calibrate ~20 s, export 32:09 of 3840x1080 in ~6 min (160 fps). **≈ 20 min** from files to finished MP4. |
+| Output | 3840x1080 H.264 (NVENC) + AAC, 3.5 GB (~14.5 Mbit/s, Standard quality). |
+| Audio in sync to the end | Audio and video stream durations 1929.003 s vs 1928.994 s (9 ms apart over 32 min); sync estimates across the half agree within 4 ms (drift 0.18 ms/min, i.e. < 7 ms over the half). |
+| Seam (5 moments: 2:00, 10:00, 16:40, 25:00, 30:50) | `docs/phase5/seam_*.jpg`, `seams_all.jpg`: halfway line continuous through the 15 % blend zone; no doubled or vanishing players seen. Players crossing the seam inside the blend zone can look slightly soft for a few frames (two cameras' parallax). |
+| Black borders | 0 empty-canvas border pixels in 10 + 6 sampled frames. |
+| Start/end suggestion | 4:33 - 36:42 vs. reality (left phone re-aimed ~4:15-4:30, right phone covered at 36:42): within 30 s. |
+
+### What's done
+All five phases: engine extensions with no engine patches, end-to-end CLI + report, the desktop wizard,
+installer, signed auto-update (demonstrated locally), CI release workflow, user/install/release docs.
+
+### Known issues / limits
+- **Disk space**: a full match needs ~5 GB of converted intermediates per half plus the export (this dev
+  machine had only 13 GB free; intermediates are kept in the project folder until the match is deleted).
+- **Auto-update needs public release files**: the repo is private, so the update check silently finds nothing
+  until the repo (or a separate releases repo) is public. See `docs/QUESTIONS.md` #5.
+- **macOS** builds come only from CI and are untested on a real Mac (ad-hoc signed, Gatekeeper warning;
+  FFmpeg dylibs bundled with dylibbundler). If NuGet's ONNX Runtime has no Intel-Mac library, the Intel build
+  has no Broadcast view (the workflow warns).
+- Full-pitch view is a perspective projection limited by the narrow overlap "waist" at the seam
+  (~42° vertical FOV): the sky at the top and the near-side railing in the bottom corners remain partly visible.
+  A cylindrical projection would do better (BACKLOG).
+- Broadcast view in dev builds runs ONNX Runtime on CPU (~22 fps); release builds ship DirectML.
+- Start/end suggestion is motion based (not detector based); half-time detection is validated only on
+  synthetic data because the test footage has a single half.
+- The native file dialogs and drag-drop were not automated in testing (same backend commands were called).
+
+### Next steps
+1. Make releases public, push `v0.1.1`, and test the update on a second PC.
+2. Test the `.dmg` on the friend's Mac (`docs/INSTALL.md`).
+3. Record a full match with both halves (and identical phone settings) to validate half-time detection.
+4. BACKLOG: cylindrical full-pitch projection, decoder-side scaling instead of re-encoding, detector-based kick-off.

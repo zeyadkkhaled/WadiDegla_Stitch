@@ -465,6 +465,111 @@ pub fn save_rgba(rgba: &[u8], w: u32, h: u32, path: &std::path::Path) -> Result<
     Ok(())
 }
 
+/// Measured "no empty canvas" envelope for a moving virtual camera
+/// (broadcast view): for each FOV and yaw, the pitch range whose view is
+/// fully covered by picture.
+#[derive(Debug, Clone)]
+pub struct CoverageTable {
+    fovs: Vec<f32>,
+    yaws: Vec<f32>,
+    /// ranges[f][y] = Some((pitch_min, pitch_max)) or None (no safe pitch).
+    ranges: Vec<Vec<Option<(f32, f32)>>>,
+    margin: f32,
+}
+
+impl CoverageTable {
+    /// Measure the envelope for an output aspect ratio.
+    pub fn build(cal: &MatchCalibration, in_w: u32, in_h: u32, aspect: f32) -> Result<Self> {
+        let aw = 384u32;
+        let ah = ((aw as f32 / aspect).round() as u32).max(16) & !1;
+        let mut r = Renderer::new(cal, aw, ah, in_w, in_h)?;
+        let white = flat_frame(in_w, in_h, 180);
+        let fovs: Vec<f32> = (0..=9).map(|i| 20.0 + 4.0 * i as f32).collect(); // 20..56
+        let yaws: Vec<f32> = (0..=50).map(|i| -1.0 + 0.04 * i as f32).collect();
+        let cov = |r: &mut Renderer, y: f32, p: f32, f: f32| -> Result<Coverage> {
+            r.set_fov(f);
+            let px = r.render(&white, &white, y, p)?;
+            Ok(coverage_of(&px, aw, ah))
+        };
+        let mut ranges = Vec::with_capacity(fovs.len());
+        for &f in &fovs {
+            let mut row = Vec::with_capacity(yaws.len());
+            for &y in &yaws {
+                let mid = bisect(-0.8, 0.8, |p| {
+                    let c = cov(&mut r, y, p, f)?;
+                    Ok(c.top as f32 - c.bottom as f32)
+                })?
+                .unwrap_or(0.0);
+                if cov(&mut r, y, mid, f)?.total != 0 {
+                    row.push(None);
+                    continue;
+                }
+                let mut bounds = [0f32; 2];
+                for (k, up) in [true, false].into_iter().enumerate() {
+                    let (mut ok, mut bad) = (mid, if up { 0.9 } else { -0.9 });
+                    for _ in 0..12 {
+                        let m = 0.5 * (ok + bad);
+                        if cov(&mut r, y, m, f)?.total == 0 {
+                            ok = m;
+                        } else {
+                            bad = m;
+                        }
+                    }
+                    bounds[k] = ok;
+                }
+                row.push(Some((bounds[1], bounds[0])));
+            }
+            ranges.push(row);
+        }
+        Ok(Self {
+            fovs,
+            yaws,
+            ranges,
+            margin: 0.012,
+        })
+    }
+
+    /// Safe pitch range at (fov index, yaw), conservative between grid yaws.
+    fn range_at(&self, fi: usize, yaw: f32) -> Option<(f32, f32)> {
+        let n = self.yaws.len();
+        if yaw < self.yaws[0] || yaw > self.yaws[n - 1] {
+            return None;
+        }
+        let pos = (yaw - self.yaws[0]) / (self.yaws[1] - self.yaws[0]);
+        let i = (pos.floor() as usize).min(n - 1);
+        let j = (i + 1).min(n - 1);
+        let a = self.ranges[fi][i]?;
+        let b = self.ranges[fi][j]?;
+        let lo = a.0.max(b.0) + self.margin;
+        let hi = a.1.min(b.1) - self.margin;
+        (lo <= hi).then_some((lo, hi))
+    }
+
+    /// Clamp a pose so the view shows no empty canvas. FOV is only ever
+    /// reduced, yaw only moved toward the centre.
+    pub fn clamp(&self, yaw: f32, pitch: f32, fov: f32) -> (f32, f32, f32) {
+        let mut fi = self.fovs.iter().position(|&f| f >= fov).unwrap_or(self.fovs.len() - 1);
+        let mut fov = fov.min(self.fovs[fi]);
+        loop {
+            let mut y = yaw;
+            for _ in 0..60 {
+                if let Some((lo, hi)) = self.range_at(fi, y) {
+                    return (y, pitch.clamp(lo, hi), fov);
+                }
+                y -= 0.02 * y.signum();
+                if y.abs() < 0.02 {
+                    y = 0.0;
+                }
+            }
+            if fi == 0 {
+                return (0.0, pitch, fov);
+            }
+            fi -= 1;
+            fov = self.fovs[fi];
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

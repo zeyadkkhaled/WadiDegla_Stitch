@@ -145,6 +145,37 @@ impl Panner for FixedPanner {
     }
 }
 
+/// reco's field panner with every pose clamped to the measured coverage
+/// envelope, so the broadcast camera never shows empty canvas.
+struct SafePanner {
+    inner: Box<dyn Panner>,
+    table: crate::view::CoverageTable,
+    default_fov: f32,
+}
+
+impl SafePanner {
+    fn fix(&self, p: ViewportPosition) -> ViewportPosition {
+        let (yaw, pitch, fov) = self.table.clamp(p.yaw, p.pitch, p.fov_degrees.unwrap_or(self.default_fov));
+        ViewportPosition {
+            yaw,
+            pitch,
+            fov_degrees: Some(fov),
+        }
+    }
+}
+
+impl Panner for SafePanner {
+    fn decide(&mut self, world: &WorldState, ctx: &PanContext<'_>) -> ViewportPosition {
+        let p = self.inner.decide(world, ctx);
+        self.fix(p)
+    }
+
+    fn decide_with_lookahead(&mut self, world: &WorldState, future: &[WorldState], ctx: &PanContext<'_>) -> ViewportPosition {
+        let p = self.inner.decide_with_lookahead(world, future, ctx);
+        self.fix(p)
+    }
+}
+
 /// Run an export (blocking). `cancel` stops it; progress is reported often.
 pub fn run_export(
     req: &ExportRequest,
@@ -386,6 +417,8 @@ fn build_job(req: &ExportRequest, seg: &Segment, out: &Path) -> Result<StitchJob
         ViewMode::Broadcast => {
             let model = req.model.clone().expect("checked above");
             let roi = cal.field_roi.clone();
+            let cal_for_table = cal.clone();
+            let aspect = req.width as f32 / req.height as f32;
             job = job.lookahead(1.5).on_session(move |session, source| {
                 let info = source.info();
                 let is_10bit = source.gpu_pixel_format()
@@ -398,7 +431,30 @@ fn build_job(req: &ExportRequest, seg: &Segment, out: &Path) -> Result<StitchJob
                     cfg = cfg.with_field_roi(r);
                 }
                 match reco_autocam::setup_autocam(session, &cfg, info.fps as f32, source.is_gpu_resident()) {
-                    Ok(true) => log::info!("broadcast: AI tracking enabled"),
+                    Ok(true) => {
+                        log::info!("broadcast: AI tracking enabled");
+                        // The same field panner reco attaches, wrapped so its
+                        // poses stay inside the measured picture coverage.
+                        match crate::view::CoverageTable::build(&cal_for_table, info.width, info.height, aspect) {
+                            Ok(table) => {
+                                let fp = reco_autocam::panners::FieldPanner::with_config(
+                                    info.fps as f32,
+                                    reco_autocam::panners::FieldPannerConfig {
+                                        ball_weight: 0.20,
+                                        ..Default::default()
+                                    },
+                                );
+                                let default_fov = session.pipeline().fov();
+                                session.set_panner(Box::new(SafePanner {
+                                    inner: Box::new(fp),
+                                    table,
+                                    default_fov,
+                                }));
+                                log::info!("broadcast: coverage-safe panner attached");
+                            }
+                            Err(e) => log::warn!("broadcast: coverage table failed ({e}); using the engine clamp only"),
+                        }
+                    }
                     Ok(false) => log::warn!("broadcast: detection unavailable in this decode mode"),
                     Err(e) => log::error!("broadcast: tracking setup failed: {e}"),
                 }
