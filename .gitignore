@@ -1,0 +1,14 @@
+# footage and outputs are never committed
+test-footage/
+out/
+work/
+*.mp4
+*.mov
+*.MOV
+*.onnx
+target/
+node_modules/
+dist/
+.env
+*.key
+deps/
