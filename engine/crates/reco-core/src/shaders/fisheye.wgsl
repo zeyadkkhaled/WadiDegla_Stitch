@@ -65,22 +65,23 @@ fn vs_main(in: VertexInput) -> VertexOutput {
         // off-centre window (see Uniforms). The planes are tessellated, so
         // the non-linear mapping per vertex stays accurate.
         let v = u.mv * vec4<f32>(in.position, 1.0);
-        let lon = atan2(v.x, -v.z);
-        let t = v.y / max(length(v.xz), 1e-6);
-        var p = vec2<f32>(lon, t);
-        var w = 1.0;
         if u.cyl.x > 1.5 {
+            // Panini family in homogeneous form: x = X / W, y = Y / W with
+            // X = v.x, Y = v.y, W = (d |v.xz| - v.z) / (d + 1). d = 0 is an
+            // ordinary (lens-shifted) perspective camera; directions the
+            // projection can't show get W <= 0 and are clipped exactly.
             let d = u.cyl.y;
-            let den = d + cos(lon);
-            // Directions the projection can't show (behind a flat view)
-            // get w < 0 so the GPU clips them.
-            w = select(-1.0, 1.0, den > 0.02);
-            let s = (d + 1.0) / max(den, 0.02);
-            p = vec2<f32>(s * sin(lon), s * t);
+            let w = (d * length(v.xz) - v.z) / (d + 1.0);
+            let cx = 2.0 * (v.x - u.win.x * w) / (u.win.y - u.win.x) - w;
+            let cy = 2.0 * (v.y - u.win.z * w) / (u.win.w - u.win.z) - w;
+            out.clip_position = vec4<f32>(cx, cy, 0.5 * w, w);
+        } else {
+            let lon = atan2(v.x, -v.z);
+            let t = v.y / max(length(v.xz), 1e-6);
+            let cx = 2.0 * (lon - u.win.x) / (u.win.y - u.win.x) - 1.0;
+            let cy = 2.0 * (t - u.win.z) / (u.win.w - u.win.z) - 1.0;
+            out.clip_position = vec4<f32>(cx, cy, 0.5, 1.0);
         }
-        let cx = 2.0 * (p.x - u.win.x) / (u.win.y - u.win.x) - 1.0;
-        let cy = 2.0 * (p.y - u.win.z) / (u.win.w - u.win.z) - 1.0;
-        out.clip_position = vec4<f32>(cx * w, cy * w, 0.5 * w, w);
     } else {
         out.clip_position = u.mvp * vec4<f32>(in.position, 1.0);
     }

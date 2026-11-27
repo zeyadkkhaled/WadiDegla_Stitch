@@ -1,3 +1,4 @@
+import type { Frame, Projection } from "./frame";
 // Typed wrappers around the Rust commands.
 import { invoke } from "@tauri-apps/api/core";
 
@@ -94,8 +95,40 @@ export type FullPitchView = {
   framing?: Framing;
   fill?: boolean;
   cylindrical?: boolean;
+  frame?: Frame | null;
 };
-export type Pose = { yaw: number; pitch: number; fov: number; cylindrical?: boolean; fill?: boolean; color?: number[][] | null };
+export type Pose = {
+  yaw: number;
+  pitch: number;
+  fov: number;
+  cylindrical?: boolean;
+  fill?: boolean;
+  color?: number[][] | null;
+  frame?: Frame | null;
+  seam?: number;
+};
+export interface CameraAdjust {
+  roll_deg: number;
+  exposure: number;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  temperature: number;
+  tint: number;
+}
+export const NO_ADJUST: CameraAdjust = { roll_deg: 0, exposure: 0, brightness: 0, contrast: 0, saturation: 0, temperature: 0, tint: 0 };
+export interface ProjectionOption {
+  frame: Frame;
+  edge_growth: number;
+  empty: number;
+  score: number;
+}
+export interface FramingGeometry {
+  centre_yaw: number;
+  outline: [[number, number][], [number, number][]];
+  corner_warnings: string[];
+  outline_outside: number;
+}
 
 export type Venue = {
   id: string;
@@ -112,6 +145,12 @@ export type Venue = {
   framing_confirmed: boolean;
   updated: string;
   lens_info?: [LensInfo, LensInfo] | null;
+  projection?: Projection | null;
+  panini?: number;
+  manual_frame?: Frame | null;
+  adjust?: [CameraAdjust, CameraAdjust];
+  seam_offset?: number;
+  blend?: number | null;
 };
 
 export type JobInfo = {
@@ -177,14 +216,29 @@ export const api = {
     pose?: Pose | null;
     outline?: boolean;
     clock?: ClockOptions | null;
+    aspect?: number | null;
   }) => invoke<PreviewFrame>("stitched_frame", { req }),
   footageWarnings: (left: VideoInfo[], right: VideoInfo[], id: string | null) =>
     invoke<FootageWarning[]>("footage_warnings", { left, right, id }),
   diskStatus: () => invoke<DiskStatus>("disk_status"),
   saveClock: (id: string, clock: ClockOptions) => invoke<MatchProject>("save_clock", { id, clock }),
   detectPitch: (id: string) => invoke<FieldRoi>("detect_pitch", { id }),
-  setVenueFraming: (req: { venue_id: string; framing: Framing; cylindrical: boolean; manual: [number, number, number] | null; confirmed: boolean }) =>
-    invoke<Venue>("set_venue_framing", { req }),
+  setVenueFraming: (req: {
+    venue_id: string;
+    framing: Framing;
+    cylindrical: boolean;
+    manual: [number, number, number] | null;
+    confirmed: boolean;
+    projection?: "auto" | Projection;
+    panini?: number;
+    manual_frame?: Frame | null;
+    adjust?: [CameraAdjust, CameraAdjust];
+    seam_offset?: number;
+    blend?: number | null;
+    reset?: boolean;
+  }) => invoke<Venue>("set_venue_framing", { req }),
+  framingGeometry: (venueId: string) => invoke<FramingGeometry>("framing_geometry", { venueId }),
+  projectionOptions: (venueId: string) => invoke<ProjectionOption[]>("projection_options", { venueId }),
   lensSearch: (query: string, width: number, height: number) => invoke<LensCandidate[]>("lens_search", { query, width, height }),
   lensDefault: (model: string | null, width: number, height: number) => invoke<LensChoice | null>("lens_default", { model, width, height }),
   lensChoose: (candidate: LensCandidate, width: number, height: number) => invoke<LensChoice>("lens_choose", { candidate, width, height }),

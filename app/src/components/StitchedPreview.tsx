@@ -41,7 +41,7 @@ export default function StitchedPreview({
     setError(null);
     load(t, null).catch((e) => setError(errText(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, view, version, outline, pose?.yaw, pose?.pitch, pose?.fov, pose?.cylindrical]);
+  }, [id, view, version, outline, pose?.yaw, pose?.pitch, pose?.fov, pose?.cylindrical, pose?.frame?.window.join(","), pose?.frame?.projection]);
 
   useEffect(() => {
     playRef.current = playing;

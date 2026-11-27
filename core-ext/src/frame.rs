@@ -228,6 +228,63 @@ pub fn fit_frame(cal: &MatchCalibration, roi: &FieldRoi, projection: Projection,
     Ok(Frame { projection, panini, yaw, window: [x0, x1, y0, y1] })
 }
 
+/// Outline of each camera as (longitude, latitude) degrees relative to the
+/// projection centre (for drawing on the overview). Border points included
+/// so the shape stays closed.
+pub fn outline_lonlat(cal: &MatchCalibration, roi: &FieldRoi, centre: f32) -> [Vec<[f32; 2]>; 2] {
+    let aspect = cal.left.width as f32 / cal.left.height.max(1) as f32;
+    let scene = SceneGeometry::from_layout_with_aspect(&cal.layout, aspect);
+    let mut out: [Vec<[f32; 2]>; 2] = [Vec::new(), Vec::new()];
+    for (k, (cam, poly)) in [(CameraId::Left, &roi.left), (CameraId::Right, &roi.right)].into_iter().enumerate() {
+        let n = poly.len();
+        for i in 0..n {
+            let a = poly[i];
+            let b = poly[(i + 1) % n];
+            for s in 0..12 {
+                let t = s as f64 / 12.0;
+                let (x, y) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+                if let Some(p) = camera_to_panorama(cam, x.clamp(0.0, 1.0) as f32, y.clamp(0.0, 1.0) as f32, cal, &scene) {
+                    out[k].push([lon_of(p.yaw, centre).to_degrees(), p.pitch.to_degrees()]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Framing warnings: an outline that runs into the edge of a camera
+/// picture means the pitch beyond it wasn't filmed (typically a near
+/// corner hidden by the railing or outside the picture).
+pub fn corner_warnings(roi: &FieldRoi) -> Vec<String> {
+    let mut w = Vec::new();
+    let near = |p: &[[f64; 2]], side_left: bool| {
+        p.iter().any(|q| q[1] > 0.985 || if side_left { q[0] < 0.015 } else { q[0] > 0.985 })
+    };
+    if near(&roi.left, true) {
+        w.push("left".into());
+    }
+    if near(&roi.right, false) {
+        w.push("right".into());
+    }
+    w
+}
+
+/// Fraction of outline points (projected) that fall outside a frame.
+pub fn outline_outside(cal: &MatchCalibration, roi: &FieldRoi, f: &Frame) -> f32 {
+    let dirs = outline_directions(cal, roi);
+    if dirs.is_empty() {
+        return 0.0;
+    }
+    let out = dirs
+        .iter()
+        .filter(|&&(y, p)| match project(f.projection, f.panini, lon_of(y, f.yaw), p) {
+            Some((x, yy)) => x < f.window[0] || x > f.window[1] || yy < f.window[2] || yy > f.window[3],
+            None => true,
+        })
+        .count();
+    out as f32 / dirs.len() as f32
+}
+
 /// One projection option for the comparison strip.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectionOption {
