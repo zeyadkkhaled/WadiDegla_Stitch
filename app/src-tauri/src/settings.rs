@@ -31,6 +31,9 @@ pub struct Settings {
     pub last_lens_query: Option<String>,
     /// Optional override of the AI model file.
     pub model_path: Option<PathBuf>,
+    /// Keep the prepared working videos after export (off: deleted to save
+    /// space and re-created when needed).
+    pub keep_intermediates: bool,
 }
 
 impl Default for Settings {
@@ -41,9 +44,15 @@ impl Default for Settings {
         let docs = dirs::document_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
+        // New installs: put videos and working files on the drive with the
+        // most free space (they need tens of GB per match).
+        let (output_dir, library_dir) = match roomier_drive(&docs) {
+            Some(d) => (d.join("Panorama Studio").join("Videos"), d.join("Panorama Studio").join("Library")),
+            None => (videos.join("Panorama Studio"), docs.join("Panorama Studio")),
+        };
         Self {
-            output_dir: videos.join("Panorama Studio"),
-            library_dir: docs.join("Panorama Studio"),
+            output_dir,
+            library_dir,
             default_quality: "standard".into(),
             encoder: String::new(),
             update_channel: "stable".into(),
@@ -53,6 +62,7 @@ impl Default for Settings {
             last_venue: None,
             last_lens_query: None,
             model_path: None,
+            keep_intermediates: false,
         }
     }
 }
@@ -70,4 +80,21 @@ impl Settings {
     pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
         panorama_core::project::write_json(path, self)
     }
+}
+
+/// Another fixed drive with clearly more free space than the one holding
+/// `home` (Windows only; macOS keeps the home folder).
+pub fn roomier_drive(home: &std::path::Path) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let free = |p: &std::path::Path| panorama_core::media::free_space_bytes(p).unwrap_or(0);
+    let home_free = free(home);
+    let best = ('C'..='Z')
+        .map(|c| PathBuf::from(format!("{c}:\\")))
+        .filter(|p| p.is_dir())
+        .map(|p| (free(&p), p))
+        .max_by_key(|(f, _)| *f)?;
+    // Only move when the other drive has at least 20 GB and 1.5x more room.
+    (best.0 > 20_000_000_000 && best.0 as f64 > home_free as f64 * 1.5 && !home.starts_with(&best.1)).then_some(best.1)
 }

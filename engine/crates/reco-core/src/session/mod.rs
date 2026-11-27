@@ -74,6 +74,10 @@ use detection::DetectionPipeline;
 /// for per-frame control or [`run`](Self::run) for batch processing.
 /// Call [`finish`](Self::finish) to flush the last frame and finalize
 /// encoding.
+/// PANORAMA PATCH: CPU overlay applied to each NV12 output frame just before
+/// it is encoded: `(output frame index, nv12 bytes, width, height)`.
+pub type Nv12Overlay = Box<dyn FnMut(u64, &mut [u8], u32, u32) + Send>;
+
 pub struct StitchSession {
     /// The canonical push-first core. Owns the `StitchPipeline`,
     /// readback staging, coverage boundary, and director slot. The
@@ -83,6 +87,12 @@ pub struct StitchSession {
     /// `DetectionPipeline` into the core too.
     pub(crate) core: StitchCore,
     pub(crate) nv12_converter: Nv12Converter,
+    /// PANORAMA PATCH: optional burn-in overlay (match clock).
+    pub(crate) nv12_overlay: Option<Nv12Overlay>,
+    /// PANORAMA PATCH: index of the next frame handed to the encoder.
+    pub(crate) overlay_index: u64,
+    /// PANORAMA PATCH: scratch copy used when an overlay is set.
+    pub(crate) overlay_buf: Vec<u8>,
     pub(crate) encoder: Option<AsyncEncodeThread>,
     /// Additional encoders for multi-output (stream + record).
     pub(crate) extra_encoders: Vec<AsyncEncodeThread>,
@@ -251,6 +261,9 @@ impl StitchSession {
         Ok(Self {
             core,
             nv12_converter,
+            nv12_overlay: None,
+            overlay_index: 0,
+            overlay_buf: Vec::new(),
             encoder: None,
             detection: DetectionPipeline::new(),
             ball_tracker: None,
@@ -397,6 +410,12 @@ impl StitchSession {
     }
 
     /// Mutable reference to the telemetry collector.
+    /// PANORAMA PATCH: set a CPU overlay drawn onto every encoded NV12 frame
+    /// (e.g. a match clock). `None` removes it.
+    pub fn set_nv12_overlay(&mut self, f: Option<Nv12Overlay>) {
+        self.nv12_overlay = f;
+    }
+
     pub fn telemetry_mut(&mut self) -> &mut crate::telemetry::TelemetryCollector {
         &mut self.telemetry
     }
@@ -407,8 +426,19 @@ impl StitchSession {
     /// submits them to the encoder, then shuts down the encode thread
     /// and calls `Encoder::finish`. Must be called after the frame loop ends.
     pub fn finish(&mut self) -> Result<(), SessionError> {
+        let (w, h) = (self.nv12_converter.width(), self.nv12_converter.height()); // PANORAMA PATCH
         // Flush remaining frames from the NV12 triple-buffer.
         while let Some(nv12_data) = self.nv12_converter.flush_pending(self.core.gpu())? {
+            // PANORAMA PATCH: burn-in overlay.
+            let nv12_data: &[u8] = if let Some(f) = self.nv12_overlay.as_mut() {
+                self.overlay_buf.clear();
+                self.overlay_buf.extend_from_slice(nv12_data);
+                f(self.overlay_index, &mut self.overlay_buf, w, h);
+                &self.overlay_buf
+            } else {
+                nv12_data
+            };
+            self.overlay_index += 1;
             if let Some(ref encoder) = self.encoder {
                 encoder.submit(nv12_data, self.frame_count as i64)?;
             }

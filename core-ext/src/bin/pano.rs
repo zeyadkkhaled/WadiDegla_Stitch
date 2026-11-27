@@ -156,6 +156,23 @@ enum Cmd {
         /// Broadcast: calm | normal | fast.
         #[arg(long, default_value = "normal")]
         speed: String,
+        /// hevc | h264 | av1.
+        #[arg(long, default_value = "hevc")]
+        codec: String,
+        /// draft | standard | high | archive.
+        #[arg(long, default_value = "standard")]
+        quality: String,
+        /// Advanced 0-100 quality value (overrides --quality).
+        #[arg(long)]
+        quality_value: Option<u8>,
+        /// Output frame rate (default: as recorded).
+        #[arg(long)]
+        fps_out: Option<f64>,
+        #[arg(long)]
+        no_audio: bool,
+        /// Burn in a match clock: JSON file with ClockOptions.
+        #[arg(long)]
+        clock: Option<PathBuf>,
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -437,6 +454,12 @@ fn main() -> Result<()> {
             events,
             follow,
             speed,
+            codec,
+            quality,
+            quality_value,
+            fps_out,
+            no_audio,
+            clock,
             output,
         } => {
             let cal = calibrate::load(&calibration)?;
@@ -460,7 +483,12 @@ fn main() -> Result<()> {
                 },
                 width,
                 height,
-                quality: QualityPreset::Standard,
+                quality: match quality.as_str() {
+                    "draft" => QualityPreset::Draft,
+                    "high" => QualityPreset::High,
+                    "archive" => QualityPreset::Archive,
+                    _ => QualityPreset::Standard,
+                },
                 encoder: None,
                 segments,
                 output,
@@ -484,6 +512,18 @@ fn main() -> Result<()> {
                     min_fov: None,
                 },
                 events,
+                codec: match codec.as_str() {
+                    "h264" => export::OutCodec::H264,
+                    "av1" => export::OutCodec::Av1,
+                    _ => export::OutCodec::Hevc,
+                },
+                quality_value,
+                fps_out,
+                audio: !no_audio,
+                clock: match &clock {
+                    Some(p) => Some(serde_json::from_slice(&std::fs::read(p)?)?),
+                    None => None,
+                },
             };
             let r = export::run_export(&req, cancel.clone(), |p| {
                 eprint!(

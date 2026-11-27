@@ -639,6 +639,7 @@ impl StitchSession {
         &mut self,
         render_commands: wgpu::CommandBuffer,
     ) -> Result<(), SessionError> {
+        let (w, h) = (self.nv12_converter.width(), self.nv12_converter.height()); // PANORAMA PATCH
         let readback_t0 = std::time::Instant::now();
         let nv12_data = self.nv12_converter.convert_and_readback(
             self.core.gpu(),
@@ -651,6 +652,16 @@ impl StitchSession {
         // From the third call onward, we get data from 2 frames ago.
         let encode_t0 = std::time::Instant::now();
         if let Some(data) = nv12_data {
+            // PANORAMA PATCH: burn-in overlay on a copy of the frame.
+            let data: &[u8] = if let Some(f) = self.nv12_overlay.as_mut() {
+                self.overlay_buf.clear();
+                self.overlay_buf.extend_from_slice(data);
+                f(self.overlay_index, &mut self.overlay_buf, w, h);
+                &self.overlay_buf
+            } else {
+                data
+            };
+            self.overlay_index += 1;
             if let Some(ref encoder) = self.encoder {
                 encoder.submit(data, self.frame_count as i64)?;
             }

@@ -90,6 +90,15 @@ impl Reporter {
     }
 
     /// The app handle.
+    /// Are other jobs of this kind queued or running for the match?
+    pub fn others_pending(&self, match_id: &str, kind: &str) -> bool {
+        self.queue
+            .list()
+            .iter()
+            .any(|j| j.id != self.id && j.match_id == match_id && j.kind == kind && matches!(j.status, Status::Queued | Status::Running))
+    }
+
+    /// The app handle.
     pub fn app(&self) -> &AppHandle {
         &self.app
     }

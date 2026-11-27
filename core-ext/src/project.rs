@@ -164,6 +164,16 @@ pub struct MatchProject {
     /// Chosen segments (timeline seconds).
     #[serde(default)]
     pub segments: Vec<Segment>,
+    /// How many of `segments` make up the match itself (1, or 2 with a
+    /// half-time cut); the rest are extra clips. None = all (older projects).
+    #[serde(default)]
+    pub main_parts: Option<usize>,
+    /// Match clock / score bug settings.
+    #[serde(default)]
+    pub clock: Option<crate::clock::ClockOptions>,
+    /// Computed on load (not stored): the working videos were cleaned up.
+    #[serde(default, skip_deserializing)]
+    pub work_missing: bool,
     /// Finished exports.
     #[serde(default)]
     pub exports: Vec<ExportRecord>,
@@ -190,9 +200,18 @@ pub struct ExportRecord {
     pub finished: String,
     /// Processing time (s).
     pub elapsed_secs: f64,
+    /// File size (bytes) when it finished.
+    #[serde(default)]
+    pub size_bytes: u64,
 }
 
 impl MatchProject {
+    /// True when the prepared (working) videos were cleaned up and must be
+    /// re-created before previews / exports.
+    pub fn prepared_missing(&self) -> bool {
+        self.prepared.as_ref().is_some_and(|p| !p.left.path.is_file() || !p.right.path.is_file())
+    }
+
     /// The sync offset in effect (override or detected).
     pub fn sync_offset(&self) -> i64 {
         self.sync_override
@@ -250,7 +269,9 @@ impl Library {
 
     /// Load a match.
     pub fn load_match(&self, id: &str) -> Result<MatchProject> {
-        read_json(&self.match_dir(id).join("match.json"))
+        let mut m: MatchProject = read_json(&self.match_dir(id).join("match.json"))?;
+        m.work_missing = m.prepared_missing();
+        Ok(m)
     }
 
     /// All matches, newest first.
@@ -267,6 +288,27 @@ impl Library {
 
     /// Delete a match folder (project files and intermediates; never the
     /// original recordings or exported videos outside the folder).
+    /// Working-files folder of a match (prepared videos, temp renders).
+    pub fn work_dir(&self, id: &str) -> PathBuf {
+        self.match_dir(id).join("work")
+    }
+
+    /// Bytes used by a match's working files.
+    pub fn work_bytes(&self, id: &str) -> u64 {
+        dir_bytes(&self.work_dir(id))
+    }
+
+    /// Delete a match's working files (never the original recordings or
+    /// exported videos). Returns the bytes freed.
+    pub fn clean_work(&self, id: &str) -> Result<u64> {
+        let d = self.work_dir(id);
+        let n = dir_bytes(&d);
+        if d.starts_with(self.root.join("matches")) && d.is_dir() {
+            std::fs::remove_dir_all(&d)?;
+        }
+        Ok(n)
+    }
+
     pub fn delete_match(&self, id: &str) -> Result<()> {
         let d = self.match_dir(id);
         if d.starts_with(self.root.join("matches")) && d.is_dir() {
@@ -356,4 +398,16 @@ mod tests {
         lib.delete_match(&id).unwrap();
         assert!(lib.list_matches().is_empty());
     }
+}
+
+/// Total size of the files under a folder.
+pub fn dir_bytes(d: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(d) else { return 0 };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_bytes(&e.path()),
+            Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
+            Err(_) => 0,
+        })
+        .sum()
 }

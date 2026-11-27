@@ -83,6 +83,14 @@ export default function MatchPage({ id, initialStep }: { id: string; initialStep
         </div>
       )}
       {failed && !running && <ErrorBox message={failed.error ?? t.common.error} details={failed.details} />}
+      {m.work_missing && !running && (
+        <div className="card flex items-center justify-between gap-4 text-sm">
+          <span className="text-muted">{t.settings.workGone}</span>
+          <button className="btn btn-sm" onClick={() => api.startReprepare(m.id).catch((e) => setError(errText(e)))}>
+            {t.settings.recreate}
+          </button>
+        </div>
+      )}
 
       {step === 0 && <StepVideos m={m} onNext={() => setStep(1)} onRetry={async () => { await api.startAnalysis(m.id); }} busy={!!running} />}
       {step === 1 && <StepSync m={m} onChange={setM} onNext={() => setStep(2)} busy={!!running} />}

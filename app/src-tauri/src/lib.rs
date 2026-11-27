@@ -399,6 +399,9 @@ fn set_sync_override(state: State<AppState>, id: String, frames: Option<i64>) ->
     Ok(m)
 }
 
+/// Error text when previews need cleaned-up working files.
+const WORK_GONE: &str = "The working videos were removed after export to save space. Press \"Re-create working files\" on the match page (takes a few minutes); exports re-create them automatically.";
+
 fn timeline_of(m: &MatchProject) -> anyhow::Result<(Timeline, PathBuf, PathBuf)> {
     let p = m
         .prepared
@@ -427,6 +430,9 @@ struct CameraFrames {
 #[tauri::command]
 async fn camera_frames(state: State<'_, AppState>, id: String, t: f64, width: u32) -> CmdResult<CameraFrames> {
     let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
+    if m.prepared_missing() {
+        return Err(WORK_GONE.into());
+    }
     let (tl, l, r) = timeline_of(&m).map_err(err)?;
     let spec = OpenSpec {
         key: format!("{id}:raw"),
@@ -475,6 +481,9 @@ struct PreviewFrame {
 async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResult<PreviewFrame> {
     let lib = state.library().map_err(err)?;
     let m = lib.load_match(&req.id).map_err(err)?;
+    if m.prepared_missing() {
+        return Err(WORK_GONE.into());
+    }
     let (tl, l, r) = timeline_of(&m).map_err(err)?;
     let venue = match req.venue {
         Some(v) => v,
@@ -615,6 +624,9 @@ struct CalibrateReq {
 fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) -> CmdResult<u64> {
     let lib = state.library().map_err(err)?;
     let m = lib.load_match(&req.id).map_err(err)?;
+    if m.prepared_missing() {
+        return Err(WORK_GONE.into());
+    }
     let (tl, l, r) = timeline_of(&m).map_err(err)?;
     let settings_path = state.settings_path.clone();
     let title = format!("Calibrating - {}", req.venue_name);
@@ -727,6 +739,9 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
 #[tauri::command]
 async fn detect_pitch(state: State<'_, AppState>, id: String) -> CmdResult<FieldRoi> {
     let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
+    if m.prepared_missing() {
+        return Err(WORK_GONE.into());
+    }
     let (tl, l, r) = timeline_of(&m).map_err(err)?;
     let (a, b) = m.suggestion.as_ref().map(|s| (s.start, s.end)).unwrap_or((0.0, tl.duration()));
     tauri::async_runtime::spawn_blocking(move || panorama_core::pitch::detect(&l, &r, &tl, a, b))
@@ -786,6 +801,9 @@ fn save_venue_roi(state: State<AppState>, venue_id: String, field_roi: Option<Fi
 async fn timeline_thumbnails(state: State<'_, AppState>, id: String, count: u32) -> CmdResult<Vec<PreviewFrame>> {
     let mut out = Vec::new();
     let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
+    if m.prepared_missing() {
+        return Err(WORK_GONE.into());
+    }
     let (tl, _, _) = timeline_of(&m).map_err(err)?;
     let n = count.clamp(2, 60);
     for i in 0..n {
@@ -810,7 +828,7 @@ async fn timeline_thumbnails(state: State<'_, AppState>, id: String, count: u32)
 }
 
 #[tauri::command]
-fn set_segments(state: State<AppState>, id: String, segments: Vec<Segment>) -> CmdResult<MatchProject> {
+fn set_segments(state: State<AppState>, id: String, segments: Vec<Segment>, main_parts: Option<usize>) -> CmdResult<MatchProject> {
     let lib = state.library().map_err(err)?;
     let mut m = lib.load_match(&id).map_err(err)?;
     for s in &segments {
@@ -819,6 +837,7 @@ fn set_segments(state: State<AppState>, id: String, segments: Vec<Segment>) -> C
         }
     }
     m.segments = segments;
+    m.main_parts = main_parts;
     m.updated = now();
     lib.save_match(&m).map_err(err)?;
     Ok(m)
@@ -839,6 +858,65 @@ struct ExportOpts {
     /// Broadcast camera options.
     #[serde(default)]
     broadcast_opts: panorama_core::broadcast::BroadcastOptions,
+    /// "hevc" (default) | "h264" | "av1".
+    #[serde(default)]
+    codec: Option<String>,
+    /// Advanced 0-100 quality value.
+    #[serde(default)]
+    quality_value: Option<u8>,
+    /// Output frame rate (None = as recorded).
+    #[serde(default)]
+    fps_out: Option<f64>,
+    /// Keep the sound.
+    #[serde(default = "yes")]
+    audio: bool,
+    /// Several clips: one file each instead of one joined video.
+    #[serde(default)]
+    separate_clips: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn out_codec(s: Option<&str>) -> export::OutCodec {
+    match s {
+        Some("h264") => export::OutCodec::H264,
+        Some("av1") => export::OutCodec::Av1,
+        _ => export::OutCodec::Hevc,
+    }
+}
+
+fn quality_of(s: &str) -> QualityPreset {
+    match s {
+        "draft" => QualityPreset::Draft,
+        "high" => QualityPreset::High,
+        "archive" => QualityPreset::Archive,
+        _ => QualityPreset::Standard,
+    }
+}
+
+/// Re-create the prepared working videos when they were cleaned up.
+fn ensure_prepared(lib: &Library, mid: &str, encoder: Option<String>, rep: &jobs::Reporter) -> anyhow::Result<()> {
+    let mut m = lib.load_match(mid)?;
+    if !m.prepared_missing() {
+        return Ok(());
+    }
+    rep.update(0.0, "Re-creating working files", None, None);
+    let pair = prepare::prepare_pair(
+        &m.left_files,
+        &m.right_files,
+        &prepare::PrepareOptions {
+            work_dir: lib.work_dir(mid),
+            encoder,
+        },
+        &rep.cancel,
+        |p| rep.update(0.0, &format!("Re-creating working files: {}", p.stage), None, None),
+    )?;
+    m.prepared = Some(pair);
+    m.updated = now();
+    lib.save_match(&m)?;
+    Ok(())
 }
 
 static AI_DIAG: std::sync::OnceLock<panorama_core::broadcast::AiDiagnostics> = std::sync::OnceLock::new();
@@ -882,11 +960,10 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
         let s = state.settings.lock().unwrap();
         (s.output_dir.clone(), (!s.encoder.is_empty()).then(|| s.encoder.clone()))
     };
-    let quality = match opts.quality.as_str() {
-        "draft" => QualityPreset::Draft,
-        "high" => QualityPreset::High,
-        _ => QualityPreset::Standard,
-    };
+    let quality = quality_of(&opts.quality);
+    let codec = out_codec(opts.codec.as_deref());
+    let encoder = export::encoder_for(codec, encoder.as_deref());
+    let keep_work = state.settings.lock().unwrap().keep_intermediates;
     let model = model_path(&app, &state);
     if opts.broadcast && model.is_none() {
         return Err("The AI model file is missing, so the Broadcast view is not available.".into());
@@ -920,11 +997,18 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
     if modes.is_empty() {
         return Err("Choose at least one view to export.".into());
     }
-    for mode in modes {
+    let groups: Vec<(String, Vec<Segment>)> = if opts.separate_clips && segments.len() > 1 {
+        segments.iter().enumerate().map(|(i, s)| (format!(" - clip {}", i + 1), vec![*s])).collect()
+    } else {
+        vec![(String::new(), segments.clone())]
+    };
+    let jobs_list: Vec<(ViewMode, String, Vec<Segment>)> =
+        modes.iter().flat_map(|m| groups.iter().map(move |(sfx, segs)| (*m, sfx.clone(), segs.clone()))).collect();
+    for (mode, clip_sfx, segments) in jobs_list {
         let (w, h) = if mode == ViewMode::FullPitch { opts.full_size } else { opts.broadcast_size };
         let label = if mode == ViewMode::FullPitch { "Full pitch" } else { "Broadcast" };
         let suffix = if opts.preview_secs.is_some() { " (preview)" } else { "" };
-        let output = unique_path(&out_dir.join(format!("{base} - {label}{suffix}.mp4")));
+        let output = unique_path(&out_dir.join(format!("{base} - {label}{clip_sfx}{suffix}.mp4")));
         // Letterbox 16:9: render the 32:9 view and pad.
         let (rw, rh, pad) = if mode == ViewMode::FullPitch && (w as f32 / h as f32) < 2.5 {
             (w, (w * 1080 / 3840) & !1, Some((w, h)))
@@ -957,10 +1041,17 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
             match_colors: true,
             broadcast: opts.broadcast_opts,
             events: None,
+            codec,
+            quality_value: opts.quality_value,
+            fps_out: opts.fps_out,
+            audio: opts.audio,
+            clock: m.clock.clone().filter(|c| c.enabled),
         };
+        let prep_encoder = state.settings.lock().unwrap().encoder.clone();
+        let prep_encoder = (!prep_encoder.is_empty()).then_some(prep_encoder);
         let lib2 = Library::open(lib.root.clone()).map_err(err)?;
         let mid = m.id.clone();
-        let title = format!("{label} - {}", m.name);
+        let title = format!("{label}{clip_sfx} - {}", m.name);
         let label_s = label.to_string();
         let mode_s = if mode == ViewMode::FullPitch { "full_pitch" } else { "broadcast" }.to_string();
         ids.push(state.queue.push(
@@ -975,6 +1066,7 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
                 {
                     anyhow::bail!("No space left on the output drive (less than 2 GB free).");
                 }
+                ensure_prepared(&lib2, &mid, prep_encoder.clone(), &rep)?;
                 let rep2 = rep.clone();
                 let res = export::run_export(&req, rep.cancel.clone(), move |p| {
                     let frac = if p.frames_total > 0 { p.frames_done as f64 / p.frames_total as f64 } else { 0.0 };
@@ -989,9 +1081,17 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
                     height: h,
                     finished: now(),
                     elapsed_secs: res.elapsed_secs,
+                    size_bytes: res.size_bytes,
                 });
                 m.updated = now();
                 lib2.save_match(&m)?;
+                // Free the working videos once the last export of this match is done.
+                if !keep_work && !rep.others_pending(&mid, "export") {
+                    match lib2.clean_work(&mid) {
+                        Ok(n) => log::info!("removed working files of {mid}: {:.1} GB", n as f64 / 1e9),
+                        Err(e) => log::warn!("could not remove working files of {mid}: {e}"),
+                    }
+                }
                 let _ = rep
                     .app()
                     .notification()
@@ -1054,6 +1154,203 @@ fn clear_finished_jobs(state: State<AppState>) {
 #[tauri::command]
 fn jobs_busy(state: State<AppState>) -> bool {
     state.queue.busy()
+}
+
+#[derive(Serialize)]
+struct ExportEstimate {
+    /// Predicted size of each output file (bytes), in the order of the jobs.
+    bytes: u64,
+    /// Predicted processing time (s) for all outputs.
+    secs: f64,
+    /// Space needed on the output drive (bytes), incl. temporary files.
+    disk_needed: u64,
+    /// Free space on the output drive.
+    free: u64,
+    /// Working files that must be re-created first (bytes, 0 when present).
+    reprepare_bytes: u64,
+    /// True when measured with a 10-second test encode.
+    measured: bool,
+}
+
+/// Predict output size and time with a 10-second test encode of the
+/// chosen settings (falls back to a table when the working files are gone).
+#[tauri::command]
+async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEstimate> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library().map_err(err)?;
+        let m = lib.load_match(&opts.id).map_err(err)?;
+        let (tl, l, r) = timeline_of(&m).map_err(err)?;
+        let out_dir = state.settings.lock().unwrap().output_dir.clone();
+        let codec = out_codec(opts.codec.as_deref());
+        let quality = quality_of(&opts.quality);
+        let mut total: f64 = if m.segments.is_empty() { tl.duration() } else { m.segments.iter().map(|s| s.end - s.start).sum() };
+        if let Some(p) = opts.preview_secs {
+            total = total.min(p * m.segments.len().max(1) as f64);
+        }
+        let mut views = Vec::new();
+        if opts.full_pitch {
+            views.push((ViewMode::FullPitch, opts.full_size));
+        }
+        if opts.broadcast {
+            views.push((ViewMode::Broadcast, opts.broadcast_size));
+        }
+        let missing = m.prepared_missing();
+        let reprepare_bytes = if missing {
+            // Re-encoded intermediates run at ~20-30 Mbit/s per side.
+            (tl.duration() * 2.0 * 25e6 / 8.0) as u64
+        } else {
+            0
+        };
+        let mut bytes = 0u64;
+        let mut secs = 0.0;
+        let mut measured = !missing;
+        let qv = opts.quality_value.unwrap_or(quality.reco().1);
+        for (mode, (w, h)) in views {
+            let px = w as f64 * h as f64;
+            let fallback = || {
+                // Measured HEVC Mbit/s at 3840x1080 (4.15 MP) by quality value (Part 4).
+                const TABLE: [(f64, f64); 8] = [(20.0, 2.6), (36.0, 5.1), (44.0, 8.2), (50.0, 10.1), (56.0, 13.2), (62.0, 17.2), (75.0, 26.3), (92.0, 42.2)];
+                let q = (qv as f64).clamp(20.0, 92.0);
+                let i = TABLE.iter().position(|(x, _)| *x >= q).unwrap_or(7).max(1);
+                let ((x0, y0), (x1, y1)) = (TABLE[i - 1], TABLE[i]);
+                let per_mp = (y0 + (y1 - y0) * (q - x0) / (x1 - x0)) / 4.147;
+                let codec_f = match codec {
+                    export::OutCodec::H264 => 1.0,
+                    export::OutCodec::Hevc => 1.0,
+                    export::OutCodec::Av1 => 0.8,
+                };
+                let mbps = per_mp * px / 1e6 * codec_f;
+                let fps = if mode == ViewMode::Broadcast { 28.0 } else { 60.0 };
+                ((mbps * 1e6 / 8.0 * total) as u64, total * tl.fps / fps)
+            };
+            let (b, s) = if missing {
+                fallback()
+            } else {
+                let seg0 = m.segments.first().copied().unwrap_or(Segment { start: 0.0, end: tl.duration() });
+                let start = seg0.start + ((seg0.end - seg0.start) / 2.0 - 5.0).max(0.0);
+                let test = std::env::temp_dir().join(format!("panorama-estimate-{}.mp4", std::process::id()));
+                let (rw, rh) = if mode == ViewMode::FullPitch && (w as f32 / h as f32) < 2.5 { (w, (w * 1080 / 3840) & !1) } else { (w, h) };
+                let venue = m.venue_id.as_ref().and_then(|v| lib.load_venue(v).ok());
+                let mut cal = venue.as_ref().and_then(|v| v.calibration.clone()).ok_or("The venue is not calibrated yet.")?;
+                if cal.field_roi.is_none() {
+                    cal.field_roi = venue.as_ref().and_then(|v| v.field_roi.clone());
+                }
+                let full_pitch = if mode == ViewMode::FullPitch { venue.as_ref().and_then(|v| v.clone().resolve_view(rw, rh).ok()) } else { None };
+                let req = ExportRequest {
+                    left: l.clone(),
+                    right: r.clone(),
+                    calibration: cal,
+                    sync_offset: Some(tl.offset_frames),
+                    mode,
+                    width: rw,
+                    height: rh,
+                    quality,
+                    encoder: None,
+                    segments: vec![Segment { start, end: start + 10.0 }],
+                    output: test.clone(),
+                    full_pitch,
+                    model: model_path(&app, &state),
+                    max_frames: None,
+                    pad_to: None,
+                    match_colors: true,
+                    broadcast: opts.broadcast_opts,
+                    events: None,
+                    codec,
+                    quality_value: opts.quality_value,
+                    fps_out: None,
+                    audio: opts.audio,
+                    clock: m.clock.clone().filter(|c| c.enabled),
+                };
+                let seen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let seen2 = seen.clone();
+                let run = export::run_export(&req, Arc::new(std::sync::atomic::AtomicBool::new(false)), move |p| {
+                    if p.fps > 0.0 {
+                        seen2.store(p.fps.to_bits(), std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+                let fps_seen = f64::from_bits(seen.load(std::sync::atomic::Ordering::Relaxed));
+                match run {
+                    Ok(res) => {
+                        let _ = std::fs::remove_file(&test);
+                        let per_sec = res.size_bytes as f64 / 10.0;
+                        let fps = if fps_seen > 0.0 { fps_seen } else { res.fps };
+                        let scale = (w as f64 * h as f64) / (rw as f64 * rh as f64);
+                        ((per_sec * total * scale.sqrt()) as u64, total * tl.fps / fps.max(1.0) + 10.0)
+                    }
+                    Err(e) => {
+                        log::warn!("test encode failed, using the table: {e}");
+                        let _ = std::fs::remove_file(&test);
+                        measured = false;
+                        fallback()
+                    }
+                }
+            };
+            bytes += b;
+            secs += s;
+        }
+        if missing {
+            secs += tl.duration() / 3.0;
+        }
+        // Letterbox / frame-rate passes need a second copy for a moment.
+        let temp_copy = opts.full_pitch && (opts.full_size.0 as f32 / opts.full_size.1 as f32) < 2.5 || opts.fps_out.is_some();
+        let disk_needed = bytes + if temp_copy { bytes } else { 0 };
+        let free = media::free_space_bytes(&out_dir).unwrap_or(0);
+        Ok(ExportEstimate { bytes, secs, disk_needed, free, reprepare_bytes, measured })
+    })
+    .await
+    .map_err(err)?
+}
+
+#[derive(Serialize)]
+struct MatchSpace {
+    /// Working files (prepared videos).
+    work_bytes: u64,
+    /// Exported videos that still exist.
+    export_bytes: u64,
+}
+
+/// Disk space used by a match.
+#[tauri::command]
+fn match_space(state: State<AppState>, id: String) -> CmdResult<MatchSpace> {
+    let lib = state.library().map_err(err)?;
+    let m = lib.load_match(&id).map_err(err)?;
+    Ok(MatchSpace {
+        work_bytes: lib.work_bytes(&id),
+        export_bytes: m.exports.iter().filter_map(|e| std::fs::metadata(&e.path).ok()).map(|md| md.len()).sum(),
+    })
+}
+
+/// Delete a match's working files (re-created automatically when needed).
+#[tauri::command]
+fn clean_match(state: State<AppState>, id: String) -> CmdResult<u64> {
+    if state.queue.list().iter().any(|j| j.match_id == id && matches!(j.status, jobs::Status::Queued | jobs::Status::Running)) {
+        return Err("This match has jobs running. Wait for them to finish first.".into());
+    }
+    state.preview.close();
+    state.library().map_err(err)?.clean_work(&id).map_err(err)
+}
+
+/// Re-create cleaned-up working files (for previews / trimming).
+#[tauri::command]
+fn start_reprepare(app: AppHandle, state: State<AppState>, id: String) -> CmdResult<u64> {
+    let lib = state.library().map_err(err)?;
+    let m = lib.load_match(&id).map_err(err)?;
+    let encoder = state.settings.lock().unwrap().encoder.clone();
+    let encoder = (!encoder.is_empty()).then_some(encoder);
+    Ok(state.queue.push(
+        &app,
+        &id,
+        "prepare",
+        &format!("Re-creating working files - {}", m.name),
+        Box::new(move |rep| ensure_prepared(&lib, &m.id, encoder, &rep)),
+    ))
+}
+
+/// Output codecs this computer can encode.
+#[tauri::command]
+async fn output_codecs() -> CmdResult<Vec<(String, String, bool)>> {
+    tauri::async_runtime::spawn_blocking(media::available_output_codecs).await.map_err(err)
 }
 
 // ---------------------------------------------------------------- diagnostics
@@ -1309,6 +1606,11 @@ pub fn run() {
             set_segments,
             start_export,
             ai_status,
+            estimate_export,
+            match_space,
+            clean_match,
+            start_reprepare,
+            output_codecs,
             list_jobs,
             cancel_job,
             clear_finished_jobs,

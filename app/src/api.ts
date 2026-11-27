@@ -46,7 +46,15 @@ export type PreparedPair = {
   notes: string[];
 };
 
-export type ExportRecord = { path: string; mode: string; width: number; height: number; finished: string; elapsed_secs: number };
+export type ExportRecord = {
+  path: string;
+  mode: string;
+  width: number;
+  height: number;
+  finished: string;
+  elapsed_secs: number;
+  size_bytes?: number;
+};
 
 export type MatchProject = {
   id: string;
@@ -62,6 +70,9 @@ export type MatchProject = {
   venue_id: string | null;
   suggestion: Suggestion | null;
   segments: Segment[];
+  main_parts: number | null;
+  /** Set by the backend: working videos were cleaned up. */
+  work_missing?: boolean;
   exports: ExportRecord[];
   thumbnail: string | null;
   created: string;
@@ -128,6 +139,7 @@ export type Settings = {
   last_venue: string | null;
   last_lens_query: string | null;
   model_path: string | null;
+  keep_intermediates: boolean;
 };
 
 export type CheckItem = { name: string; ok: boolean; level: "ok" | "warn" | "error"; detail: string; advice: string | null };
@@ -180,17 +192,14 @@ export const api = {
   }) => invoke<number>("start_calibration", { req }),
   saveVenueRoi: (venueId: string, fieldRoi: FieldRoi | null) => invoke<Venue>("save_venue_roi", { venueId, fieldRoi }),
   timelineThumbnails: (id: string, count: number) => invoke<PreviewFrame[]>("timeline_thumbnails", { id, count }),
-  setSegments: (id: string, segments: Segment[]) => invoke<MatchProject>("set_segments", { id, segments }),
-  startExport: (opts: {
-    id: string;
-    full_pitch: boolean;
-    broadcast: boolean;
-    full_size: [number, number];
-    broadcast_size: [number, number];
-    quality: string;
-    preview_secs: number | null;
-    broadcast_opts?: { follow: Follow; speed: Speed };
-  }) => invoke<number[]>("start_export", { opts }),
+  setSegments: (id: string, segments: Segment[], mainParts: number | null = null) =>
+    invoke<MatchProject>("set_segments", { id, segments, mainParts }),
+  startExport: (opts: ExportOpts) => invoke<number[]>("start_export", { opts }),
+  estimateExport: (opts: ExportOpts) => invoke<ExportEstimate>("estimate_export", { opts }),
+  outputCodecs: () => invoke<[string, string, boolean][]>("output_codecs"),
+  matchSpace: (id: string) => invoke<{ work_bytes: number; export_bytes: number }>("match_space", { id }),
+  cleanMatch: (id: string) => invoke<number>("clean_match", { id }),
+  startReprepare: (id: string) => invoke<number>("start_reprepare", { id }),
   aiStatus: () => invoke<AiDiagnostics | null>("ai_status"),
   listJobs: () => invoke<JobInfo[]>("list_jobs"),
   cancelJob: (id: number) => invoke<void>("cancel_job", { id }),
@@ -227,4 +236,29 @@ export interface AiDiagnostics {
   providers: string[];
   provider_errors: string[];
   ort_library: string | null;
+}
+
+export interface ExportEstimate {
+  bytes: number;
+  secs: number;
+  disk_needed: number;
+  free: number;
+  reprepare_bytes: number;
+  measured: boolean;
+}
+
+export interface ExportOpts {
+  id: string;
+  full_pitch: boolean;
+  broadcast: boolean;
+  full_size: [number, number];
+  broadcast_size: [number, number];
+  quality: string;
+  preview_secs: number | null;
+  broadcast_opts?: { follow: Follow; speed: Speed };
+  codec?: string;
+  quality_value?: number | null;
+  fps_out?: number | null;
+  audio?: boolean;
+  separate_clips?: boolean;
 }

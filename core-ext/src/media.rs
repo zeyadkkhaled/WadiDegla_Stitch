@@ -503,6 +503,82 @@ pub fn available_h264_encoders() -> Vec<String> {
         .collect()
 }
 
+/// Does this ffmpeg encoder work on this machine? Cached.
+pub fn encoder_works(enc: &str) -> bool {
+    static CACHE: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+    if let Some((_, ok)) = CACHE.lock().unwrap().iter().find(|(e, _)| e == enc) {
+        return *ok;
+    }
+    // Hardware encoders need a realistic size (NVENC rejects tiny frames).
+    let ok = command("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=c=gray:size=1280x720:rate=30:duration=0.2", "-c:v", enc, "-f", "null", "-"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    CACHE.lock().unwrap().push((enc.to_string(), ok));
+    ok
+}
+
+/// Hardware / software encoders tried for a codec, best first.
+pub fn encoder_candidates(prefix: &str) -> Vec<String> {
+    let fams: &[&str] = if cfg!(target_os = "macos") {
+        &["videotoolbox"]
+    } else {
+        &["nvenc", "qsv", "amf"]
+    };
+    let mut v: Vec<String> = fams.iter().map(|f| format!("{prefix}_{f}")).collect();
+    match prefix {
+        "h264" => v.push("libx264".into()),
+        "hevc" => v.push("libx265".into()),
+        _ => {}
+    }
+    v
+}
+
+/// Which output codecs this machine can encode: (codec prefix, encoder, hardware).
+/// AV1 is only offered with a hardware encoder (software AV1 is far too slow).
+pub fn available_output_codecs() -> Vec<(String, String, bool)> {
+    let mut out = Vec::new();
+    for prefix in ["hevc", "h264", "av1"] {
+        if let Some(e) = encoder_candidates(prefix).into_iter().find(|e| encoder_works(e)) {
+            out.push((prefix.to_string(), e.clone(), !e.starts_with("lib")));
+        }
+    }
+    out
+}
+
+/// ffmpeg arguments for a final-output re-encode (letterbox / frame rate)
+/// with the same codec and quality value (0-100) as the render.
+pub fn output_encoder_args(prefix: &str, q: u8) -> Vec<String> {
+    let enc = encoder_candidates(prefix)
+        .into_iter()
+        .find(|e| encoder_works(e))
+        .unwrap_or_else(|| "libx264".into());
+    let cq = format!("{:.0}", 40.0 - q as f64 * 0.28);
+    let mut v: Vec<String> = match enc.as_str() {
+        e if e.ends_with("_nvenc") => ["-c:v", e, "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", &cq, "-b:v", "0", "-spatial-aq", "1"]
+            .map(String::from)
+            .to_vec(),
+        e if e.ends_with("_qsv") => ["-c:v", e, "-global_quality", &cq].map(String::from).to_vec(),
+        e if e.ends_with("_amf") => ["-c:v", e, "-rc", "cqp", "-qp_i", &cq, "-qp_p", &cq].map(String::from).to_vec(),
+        e if e.ends_with("_videotoolbox") => {
+            let vt = format!("{:.0}", 40.0 + q as f64 * 0.35);
+            ["-c:v", e, "-q:v", &vt].map(String::from).to_vec()
+        }
+        e => ["-c:v", e, "-preset", "faster", "-crf", &cq].map(String::from).to_vec(),
+    };
+    if prefix == "hevc" {
+        v.extend(["-tag:v", "hvc1"].map(String::from));
+    }
+    v.extend(
+        ["-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
+            .map(String::from),
+    );
+    v
+}
+
 fn test_encoder(enc: &str) -> bool {
     command("ffmpeg")
         .args([

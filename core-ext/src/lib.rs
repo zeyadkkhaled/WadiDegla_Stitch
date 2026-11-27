@@ -18,6 +18,7 @@ pub use reco_io;
 pub mod broadcast;
 pub mod calibrate;
 pub mod checks;
+pub mod clock;
 pub mod color;
 pub mod export;
 pub mod lens;

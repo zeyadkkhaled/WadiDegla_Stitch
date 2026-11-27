@@ -5,14 +5,53 @@ import { Confidence, ErrorBox, Section, Spinner } from "../components/ui";
 
 type Marker = "start" | "cutA" | "cutB" | "end";
 
+/** "1:02:03", "62:03", "45" -> seconds; null when unreadable. */
+export function parseTime(s: string): number | null {
+  const parts = s.trim().split(":").map((p) => p.trim());
+  if (!parts.length || parts.some((p) => p === "" || isNaN(Number(p)))) return null;
+  return parts.reduce((a, p) => a * 60 + Number(p), 0);
+}
+
+/** Typed time box: commits on Enter / leaving the field. */
+function TimeInput({ value, onCommit, label }: { value: number; onCommit: (v: number) => void; label: string }) {
+  const [text, setText] = useState(fmtTime(value));
+  const [bad, setBad] = useState(false);
+  useEffect(() => setText(fmtTime(value)), [value]);
+  const commit = () => {
+    const v = parseTime(text);
+    if (v == null) {
+      setBad(true);
+      return;
+    }
+    setBad(false);
+    onCommit(v);
+  };
+  return (
+    <label className="flex items-center gap-1.5 text-xs text-muted">
+      {label}
+      <input
+        className={`input w-24 py-1 text-sm ${bad ? "border-red-500" : ""}`}
+        value={text}
+        title={t.trim.timeHelp}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === "Enter" && commit()}
+      />
+    </label>
+  );
+}
+
 export default function StepTrim({ m, onChange, onNext }: { m: MatchProject; onChange: (m: MatchProject) => void; onNext: () => void }) {
   const sug = m.suggestion;
   const [thumbs, setThumbs] = useState<PreviewFrame[]>([]);
   const [dur, setDur] = useState(0);
-  const initial = m.segments.length ? m.segments : sug ? [{ start: sug.start, end: sug.end }] : [];
+  const mainN = m.main_parts ?? m.segments.length;
+  const initial = m.segments.length ? m.segments.slice(0, mainN) : sug ? [{ start: sug.start, end: sug.end }] : [];
   const [start, setStart] = useState(initial[0]?.start ?? 0);
   const [end, setEnd] = useState(initial[initial.length - 1]?.end ?? 0);
   const [cut, setCut] = useState<[number, number] | null>(initial.length > 1 ? [initial[0].end, initial[1].start] : null);
+  // Clips after the main match part (highlights etc.).
+  const [extra, setExtra] = useState<Segment[]>(m.segments.slice(mainN));
   const [drag, setDrag] = useState<Marker | null>(null);
   const [peek, setPeek] = useState<{ t: number; img: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,7 +109,9 @@ export default function StepTrim({ m, onChange, onNext }: { m: MatchProject; onC
     }
   };
 
-  const segments = (): Segment[] => (cut ? [{ start, end: cut[0] }, { start: cut[1], end }] : [{ start, end }]);
+  const main = (): Segment[] => (cut ? [{ start, end: cut[0] }, { start: cut[1], end }] : [{ start, end }]);
+  const segments = (): Segment[] => [...main(), ...extra.filter((c) => c.end > c.start)];
+  const clamp = (x: number) => Math.max(0, Math.min(dur || x, x));
   const total = segments().reduce((a, s) => a + (s.end - s.start), 0);
 
   const handle = (k: Marker, x: number, color: string, label: string) => (
@@ -149,7 +190,17 @@ export default function StepTrim({ m, onChange, onNext }: { m: MatchProject; onC
               {t.trim.removeCut}
             </button>
           )}
-          <span className="text-xs text-muted">Drag the markers. Double-click the strip to preview a moment.</span>
+          <span className="text-xs text-muted">Drag the markers or type times. Double-click the strip to preview a moment.</span>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-4">
+          <TimeInput label={t.trim.start} value={start} onCommit={(v) => setStart(Math.min(clamp(v), (cut?.[0] ?? end) - 5))} />
+          {cut && (
+            <>
+              <TimeInput label={t.trim.halfTime} value={cut[0]} onCommit={(v) => setCut([Math.max(start + 5, Math.min(clamp(v), cut[1] - 1)), cut[1]])} />
+              <TimeInput label={t.trim.secondHalf} value={cut[1]} onCommit={(v) => setCut([cut[0], Math.min(end - 5, Math.max(clamp(v), cut[0] + 1))])} />
+            </>
+          )}
+          <TimeInput label={t.trim.end} value={end} onCommit={(v) => setEnd(Math.max(clamp(v), (cut?.[1] ?? start) + 5))} />
         </div>
         {peek && (
           <div className="mt-3">
@@ -157,6 +208,19 @@ export default function StepTrim({ m, onChange, onNext }: { m: MatchProject; onC
             <img src={peek.img} className="w-full rounded-lg" />
           </div>
         )}
+      </Section>
+      <Section title={t.trim.clips} right={<button className="btn btn-sm" onClick={() => setExtra([...extra, { start: end - 60 > 0 ? end - 60 : 0, end }])}>{t.trim.addClip}</button>}>
+        <p className="text-xs text-muted">{t.trim.clipsHelp}</p>
+        {extra.map((c, i) => (
+          <div key={i} className="mt-2 flex flex-wrap items-center gap-4">
+            <span className="w-14 text-sm">{t.trim.clip} {i + 1}</span>
+            <TimeInput label={t.trim.start} value={c.start} onCommit={(v) => setExtra(extra.map((x, j) => (j === i ? { ...x, start: clamp(v) } : x)))} />
+            <TimeInput label={t.trim.end} value={c.end} onCommit={(v) => setExtra(extra.map((x, j) => (j === i ? { ...x, end: clamp(v) } : x)))} />
+            <span className={`text-xs ${c.end > c.start ? "text-muted" : "text-red-400"}`}>{c.end > c.start ? fmtTime(c.end - c.start) : t.trim.endBeforeStart}</span>
+            <button className="btn btn-sm" onClick={() => showPeek(c.start)}>{t.trim.peek}</button>
+            <button className="btn btn-sm" onClick={() => setExtra(extra.filter((_, j) => j !== i))}>{t.trim.remove}</button>
+          </div>
+        ))}
       </Section>
       {error && <ErrorBox message={error} onClose={() => setError(null)} />}
       <div className="flex justify-end">
@@ -166,7 +230,7 @@ export default function StepTrim({ m, onChange, onNext }: { m: MatchProject; onC
           onClick={async () => {
             setSaving(true);
             try {
-              onChange(await api.setSegments(m.id, segments()));
+              onChange(await api.setSegments(m.id, segments(), main().length));
               onNext();
             } catch (e) {
               setError(errText(e));

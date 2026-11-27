@@ -32,6 +32,7 @@ reco-calibrate = { path = "../engine/crates/reco-calibrate", features = ["io"] }
 reco-autocam = { path = "../engine/crates/reco-autocam", default-features = false }
 reco-detect = { path = "../engine/crates/reco-detect", default-features = false }
 sha2 = "0.10"
+fontdue = "0.9"
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

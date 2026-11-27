@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { api, errText, fmtTime, type MatchProject } from "../api";
+import { api, errText, fmtBytes, fmtTime, type MatchProject } from "../api";
 import { t } from "../strings";
 import { useStore } from "../store";
 import { ErrorBox } from "../components/ui";
@@ -11,15 +11,29 @@ export default function LibraryPage() {
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<MatchProject | null>(null);
   const [alsoExports, setAlsoExports] = useState(false);
+  const [space, setSpace] = useState<Record<string, { work_bytes: number; export_bytes: number }>>({});
+  const [cleaning, setCleaning] = useState<string | null>(null);
 
-  const load = () => api.listMatches().then(setMatches).catch((e) => setError(errText(e)));
+  const load = () =>
+    api
+      .listMatches()
+      .then(async (ms) => {
+        setMatches(ms);
+        const entries = await Promise.all(ms.map(async (m) => [m.id, await api.matchSpace(m.id).catch(() => ({ work_bytes: 0, export_bytes: 0 }))] as const));
+        setSpace(Object.fromEntries(entries));
+      })
+      .catch((e) => setError(errText(e)));
+  const totalWork = Object.values(space).reduce((a, s) => a + s.work_bytes, 0);
   useEffect(() => {
     load();
   }, [jobsVersion]);
 
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-semibold">{t.library.title}</h1>
+      <div className="flex items-baseline justify-between">
+        <h1 className="text-2xl font-semibold">{t.library.title}</h1>
+        {totalWork > 0 && <span className="text-sm text-muted">{t.library.workTotal.replace("{size}", fmtBytes(totalWork))}</span>}
+      </div>
       {error && <ErrorBox message={error} onClose={() => setError(null)} />}
       {matches && matches.length === 0 && (
         <div className="card text-center text-muted">
@@ -43,6 +57,32 @@ export default function LibraryPage() {
                   {m.date}
                   {len ? ` · ${fmtTime(len)}` : ""} · {m.exports.length} export(s)
                 </div>
+                {space[m.id] && (
+                  <div className="mt-1 flex items-center gap-2 text-xs text-muted" title={t.library.spaceHelp}>
+                    <span>
+                      {t.library.working} {fmtBytes(space[m.id].work_bytes)} · {t.library.videos} {fmtBytes(space[m.id].export_bytes)}
+                    </span>
+                    {space[m.id].work_bytes > 50e6 && (
+                      <button
+                        className="btn btn-sm ml-auto"
+                        disabled={cleaning === m.id}
+                        title={t.library.cleanHelp}
+                        onClick={async () => {
+                          setCleaning(m.id);
+                          try {
+                            await api.cleanMatch(m.id);
+                          } catch (e) {
+                            setError(errText(e));
+                          }
+                          setCleaning(null);
+                          load();
+                        }}
+                      >
+                        {t.library.clean}
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="mt-3 flex gap-2">
                   <button className="btn btn-sm btn-primary" onClick={() => go({ page: "match", id: m.id })}>
                     {t.library.open}

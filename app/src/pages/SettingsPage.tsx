@@ -48,6 +48,7 @@ export default function SettingsPage() {
               <option value="draft">{t.export.draft}</option>
               <option value="standard">{t.export.standard}</option>
               <option value="high">{t.export.high}</option>
+              <option value="archive">{t.export.archive}</option>
             </select>
           </div>
           <div>
@@ -68,6 +69,18 @@ export default function SettingsPage() {
             </select>
           </div>
         </div>
+        <label className="mt-4 flex items-start gap-3 text-sm" title={t.settings.keepWorkHelp}>
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={s.keep_intermediates}
+            onChange={(e) => setS({ ...s, keep_intermediates: e.target.checked })}
+          />
+          <span>
+            {t.settings.keepWork}
+            <span className="block text-xs text-muted">{t.settings.keepWorkHelp}</span>
+          </span>
+        </label>
       </Section>
       <Section title="Updates">
         <div className="flex items-end gap-4">

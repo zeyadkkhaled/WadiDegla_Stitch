@@ -256,3 +256,33 @@ Fixed in `core-ext/Cargo.toml` (`load-dynamic` now enables `ort` in reco-autocam
 
 reco's own panner defaults (what v0.1 would have used with detection working) gave 98.3 % and 78 % for the ball, but
 moved too little. The ball is small at panorama resolution; ball-first tracking with tiled detection is in BACKLOG.
+
+## Part 4 - Export options and file size (2026-11-27)
+
+- **Sizes**: Full pitch 5120x1440, 3840x1080 (default), 2560x720, 1920x540, 16:9 1920x1080 and 3840x2160 (with
+  bars), custom width (32:9). Broadcast 3840x2160, 1920x1080 (default), 1280x720.
+- **Video format**: HEVC by default, H.264, AV1 when the computer has a hardware AV1 encoder (this RTX 3050 Ti has
+  none, so it is hidden). A configured encoder family (NVENC / QSV / AMF / VideoToolbox) follows the codec.
+- **Quality**: Draft / Standard / High / Archive + an advanced slider (shows the CQ). **Frame rate**: as recorded / 30
+  / 25. **Sound**: keep / mute. Letterbox and frame-rate changes use one extra GPU pass with the same codec and CQ.
+- **Clips**: typed start / end / half-time times in Trim (mm:ss or h:mm:ss), extra clips; export as one joined video
+  or one file per clip.
+- **Prediction**: "Predict size and time" encodes 10 s of the chosen settings and scales it up; shows the disk space
+  needed vs free and blocks Start when it doesn't fit. Finished videos list their real size.
+- **Disk**: working videos are deleted after the last export of a match (Settings > *Keep working files*, off by
+  default) and re-created automatically; Library shows working files / videos per match with a *Clean up* button;
+  previews explain and offer *Re-create working files*. New installs put videos and working files on the drive with
+  the most free space (Windows).
+
+Calibration (60 s of the full half, 3840x1080, NVENC; SSIM vs a near-lossless q92 copy, measured at 1920x540):
+
+| Setting | Mbit/s | Per 45-min half | SSIM |
+|---|---|---|---|
+| v0.1 (H.264, q70) | 20.4 | 6.9 GB | 0.996 |
+| Draft (HEVC q26) | ~3 | ~1 GB | - |
+| **Standard (HEVC q36)** | 5.1 | **1.7 GB** | 0.994 |
+| High (HEVC q50) | 10.1 | 3.4 GB | 0.995 |
+| Archive (HEVC q75) | 26.3 | 8.9 GB | 0.997 |
+
+Full half, Standard: 34:45 of overlap -> **1.20 GB (4.4 Mbit/s, = 1.55 GB per 45 min), 349 s at 179 fps**, BT.709
+tagged. v0.1 would have written ~5.3 GB for the same part. Frame: `docs/quality/full_v02_standard_hevc.jpg`.

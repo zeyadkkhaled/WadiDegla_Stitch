@@ -14,7 +14,7 @@ use reco_core::detect::director::ViewportPosition;
 use reco_core::detect::panner::{PanContext, Panner};
 use reco_core::detect::tracker::WorldState;
 use reco_io::StitchJob;
-use reco_io::output::{AudioMode, Quality};
+use reco_io::output::{AudioMode, Codec, Quality};
 use serde::{Deserialize, Serialize};
 
 use crate::media;
@@ -40,16 +40,72 @@ pub enum QualityPreset {
     Standard,
     /// Best picture, bigger files.
     High,
+    /// Near-lossless master copy.
+    Archive,
 }
 
 impl QualityPreset {
-    fn reco(self) -> (Quality, u8) {
+    /// reco encoder preset and 0-100 quality value (CQ = 40 - 0.28 q).
+    /// Calibrated on our footage, see docs/PROGRESS.md (Part 4).
+    pub fn reco(self) -> (Quality, u8) {
         match self {
-            QualityPreset::Draft => (Quality::Fast, 55),
-            QualityPreset::Standard => (Quality::Balanced, 70),
-            QualityPreset::High => (Quality::High, 82),
+            QualityPreset::Draft => (Quality::Fast, 26),
+            QualityPreset::Standard => (Quality::Fast, 36),
+            QualityPreset::High => (Quality::Balanced, 50),
+            QualityPreset::Archive => (Quality::High, 75),
         }
     }
+}
+
+/// Map a 0-100 quality value to reco's encoder preset tier.
+pub fn tier_for(q: u8) -> Quality {
+    if q >= 75 {
+        Quality::High
+    } else if q >= 40 {
+        Quality::Balanced
+    } else {
+        Quality::Fast
+    }
+}
+
+/// Output video codec.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OutCodec {
+    /// H.264: plays everywhere, ~40 % bigger.
+    H264,
+    /// H.265 / HEVC: default.
+    #[default]
+    Hevc,
+    /// AV1: smallest, needs a recent graphics card.
+    Av1,
+}
+
+impl OutCodec {
+    fn reco(self) -> Codec {
+        match self {
+            OutCodec::H264 => Codec::H264,
+            OutCodec::Hevc => Codec::HEVC,
+            OutCodec::Av1 => Codec::AV1,
+        }
+    }
+    /// ffmpeg codec prefix.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            OutCodec::H264 => "h264",
+            OutCodec::Hevc => "hevc",
+            OutCodec::Av1 => "av1",
+        }
+    }
+}
+
+/// Turn a configured encoder (e.g. "h264_nvenc") into the same family for
+/// `codec` ("hevc_nvenc"); None = let reco pick.
+pub fn encoder_for(codec: OutCodec, configured: Option<&str>) -> Option<String> {
+    let c = configured?;
+    let fam = c.split_once('_').map(|(_, f)| f)?;
+    let cand = format!("{}_{fam}", codec.prefix());
+    media::encoder_works(&cand).then_some(cand)
 }
 
 /// A time range on the match timeline (seconds).
@@ -105,6 +161,21 @@ pub struct ExportRequest {
     /// Write reco's per-frame pipeline events (detections, poses) here.
     #[serde(default)]
     pub events: Option<PathBuf>,
+    /// Output codec.
+    #[serde(default)]
+    pub codec: OutCodec,
+    /// Advanced: 0-100 quality value instead of the preset's.
+    #[serde(default)]
+    pub quality_value: Option<u8>,
+    /// Output frame rate; None = same as the recording.
+    #[serde(default)]
+    pub fps_out: Option<f64>,
+    /// Keep the sound (from the left phone).
+    #[serde(default = "default_true")]
+    pub audio: bool,
+    /// Burn in a match clock / score bug.
+    #[serde(default)]
+    pub clock: Option<crate::clock::ClockOptions>,
 }
 
 fn default_true() -> bool {
@@ -282,7 +353,8 @@ pub fn run_export(
     };
     // With letterboxing, render to a temporary file first.
     let final_output = req.output.clone();
-    let render_output = if req.pad_to.is_some() {
+    let post_pass = req.pad_to.is_some() || req.fps_out.is_some_and(|f| (f - fps).abs() > 0.05);
+    let render_output = if post_pass {
         req.output.with_extension("render.mp4")
     } else {
         req.output.clone()
@@ -308,7 +380,7 @@ pub fn run_export(
         } else {
             "Rendering".to_string()
         };
-        let job = build_job(req, seg, &part, color)?;
+        let job = build_job(req, seg, &part, color, fps)?;
         let tx2 = tx.clone();
         let stage2 = stage.clone();
         let seg_start = Instant::now();
@@ -376,6 +448,12 @@ pub fn run_export(
         parts.push(part);
     }
 
+    if frames_written == 0 {
+        for p in &parts {
+            let _ = std::fs::remove_file(p);
+        }
+        bail!("Nothing to export: the chosen part is outside the time both phones recorded.");
+    }
     if parts.len() > 1 {
         on_progress(&ExportProgress {
             frames_done: frames_written,
@@ -388,21 +466,25 @@ pub fn run_export(
             let _ = std::fs::remove_file(p);
         }
     }
-    if let Some((pw, ph)) = req.pad_to {
+    if post_pass {
+        let mut filters = Vec::new();
+        if let Some((pw, ph)) = req.pad_to {
+            filters.push(format!("pad={pw}:{ph}:(ow-iw)/2:(oh-ih)/2:color=black"));
+        }
+        if let Some(f) = req.fps_out.filter(|f| (f - fps).abs() > 0.05) {
+            filters.push(format!("fps={f}"));
+        }
         on_progress(&ExportProgress {
             frames_done: frames_written,
             frames_total: total_frames,
-            stage: "Adding letterbox bars".into(),
+            stage: if req.pad_to.is_some() { "Adding letterbox bars".into() } else { "Changing the frame rate".into() },
             ..Default::default()
         });
-        let enc = media::available_h264_encoders()
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| "libx264".into());
+        let qv = req.quality_value.unwrap_or(req.quality.reco().1);
         let mut args: Vec<OsString> = vec!["-i".into(), render_output.clone().into_os_string()];
         args.push("-vf".into());
-        args.push(format!("pad={pw}:{ph}:(ow-iw)/2:(oh-ih)/2:color=black").into());
-        for a in media::intermediate_encoder_args(&enc) {
+        args.push(filters.join(",").into());
+        for a in media::output_encoder_args(req.codec.prefix(), qv) {
             args.push(a.into());
         }
         args.extend(["-c:a", "copy", "-movflags", "+faststart"].map(OsString::from));
@@ -425,16 +507,21 @@ pub fn run_export(
     })
 }
 
-fn build_job(req: &ExportRequest, seg: &Segment, out: &Path, color: [[f32; 6]; 2]) -> Result<StitchJob> {
+fn build_job(req: &ExportRequest, seg: &Segment, out: &Path, color: [[f32; 6]; 2], fps: f64) -> Result<StitchJob> {
     let mut cal = req.calibration.clone();
     cal.blend_width = BLEND_WIDTH;
-    let (quality, qv) = req.quality.reco();
+    let (mut quality, mut qv) = req.quality.reco();
+    if let Some(q) = req.quality_value {
+        qv = q.min(100);
+        quality = tier_for(qv);
+    }
     let mut job = StitchJob::with_calibration(req.left.clone(), req.right.clone(), cal.clone(), out)
         .resolution(req.width, req.height)
+        .codec(req.codec.reco())
         .quality(quality)
         .quality_value(qv)
         .blend_width(BLEND_WIDTH)
-        .audio(AudioMode::CopyFrom(0));
+        .audio(if req.audio { AudioMode::CopyFrom(0) } else { AudioMode::Disabled });
     if let Some(off) = req.sync_offset {
         job = job.sync_offset(off);
     }
@@ -455,6 +542,21 @@ fn build_job(req: &ExportRequest, seg: &Segment, out: &Path, color: [[f32; 6]; 2
     }
     if let Some(ev) = &req.events {
         job = job.events(ev);
+    }
+    if let Some(clock) = req.clock.clone().filter(|c| c.enabled) {
+        // Output frame i of this part shows timeline second start + i / fps.
+        let start = seg.start.max(0.0);
+        job = job.on_session(move |session, _source| {
+            let clock = clock.clone();
+            let mut bugs = crate::clock::BugRenderer::new();
+            session.set_nv12_overlay(Some(Box::new(move |i, buf, w, h| {
+                let t = start + i as f64 / fps.max(1.0);
+                let text = crate::clock::clock_text(&clock, t);
+                let bug = bugs.bug(&clock, &text, h);
+                let (x, y) = crate::clock::bug_position(&clock, w, h, bug.w, bug.h);
+                crate::clock::blend_nv12(buf, w, h, bug, x, y, clock.opacity);
+            })));
+        });
     }
     match req.mode {
         ViewMode::FullPitch => {
