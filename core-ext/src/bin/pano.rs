@@ -478,6 +478,7 @@ fn main() -> Result<()> {
                     speed: match speed.as_str() {
                         "calm" => panorama_core::broadcast::Speed::Calm,
                         "fast" => panorama_core::broadcast::Speed::Fast,
+                        "reco-default" => panorama_core::broadcast::Speed::RecoDefault,
                         _ => panorama_core::broadcast::Speed::Normal,
                     },
                     min_fov: None,

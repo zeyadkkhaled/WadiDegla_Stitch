@@ -21,7 +21,7 @@ path = "src/bin/pano.rs"
 # `load-dynamic` and ship onnxruntime next to the executable (as reco's release.yml does).
 default = ["ort"]
 ort = ["reco-autocam/ort", "reco-detect/ort"]
-load-dynamic = ["reco-autocam/load-dynamic", "reco-detect/load-dynamic"]
+load-dynamic = ["ort", "reco-autocam/load-dynamic", "reco-detect/load-dynamic"]
 directml = ["reco-autocam/directml", "reco-detect/directml"]
 coreml = ["reco-autocam/coreml"]
 

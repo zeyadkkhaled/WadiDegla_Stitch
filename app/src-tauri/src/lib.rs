@@ -836,6 +836,34 @@ struct ExportOpts {
     quality: String,
     /// Draft: only the first N seconds of each part (quick check).
     preview_secs: Option<f64>,
+    /// Broadcast camera options.
+    #[serde(default)]
+    broadcast_opts: panorama_core::broadcast::BroadcastOptions,
+}
+
+static AI_DIAG: std::sync::OnceLock<panorama_core::broadcast::AiDiagnostics> = std::sync::OnceLock::new();
+
+/// AI setup facts (model, execution providers). Probed once per run.
+fn ai_diag(app: &AppHandle, state: &AppState) -> Option<panorama_core::broadcast::AiDiagnostics> {
+    if let Some(d) = AI_DIAG.get() {
+        return Some(d.clone());
+    }
+    let m = model_path(app, state)?;
+    let d = panorama_core::broadcast::ai_diagnostics(&m);
+    log::info!("AI diagnostics: {}", serde_json::to_string(&d).unwrap_or_default());
+    let _ = AI_DIAG.set(d.clone());
+    Some(d)
+}
+
+/// Whether the Broadcast AI can use the graphics card (for the CPU warning).
+#[tauri::command]
+async fn ai_status(app: AppHandle) -> CmdResult<Option<panorama_core::broadcast::AiDiagnostics>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        ai_diag(&app, &state)
+    })
+    .await
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -927,7 +955,7 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
             max_frames: None,
             pad_to: pad,
             match_colors: true,
-            broadcast: Default::default(),
+            broadcast: opts.broadcast_opts,
             events: None,
         };
         let lib2 = Library::open(lib.root.clone()).map_err(err)?;
@@ -1071,6 +1099,9 @@ fn export_diagnostics(state: State<AppState>, dest: PathBuf) -> CmdResult<String
                 add(&format!("venues/{}.json", v.id), &b).map_err(err)?;
             }
         }
+    }
+    if let Some(d) = AI_DIAG.get() {
+        add("ai.json", &serde_json::to_vec_pretty(d).unwrap_or_default()).map_err(err)?;
     }
     let jobs = serde_json::to_vec_pretty(&state.queue.list()).unwrap_or_default();
     add("jobs.json", &jobs).map_err(err)?;
@@ -1277,6 +1308,7 @@ pub fn run() {
             timeline_thumbnails,
             set_segments,
             start_export,
+            ai_status,
             list_jobs,
             cancel_job,
             clear_finished_jobs,

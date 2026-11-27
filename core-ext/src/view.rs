@@ -672,12 +672,12 @@ pub struct CoverageTable {
 impl CoverageTable {
     /// Measure the envelope for an output aspect ratio.
     pub fn build(cal: &MatchCalibration, in_w: u32, in_h: u32, aspect: f32) -> Result<Self> {
-        let aw = 384u32;
+        let aw = 256u32;
         let ah = ((aw as f32 / aspect).round() as u32).max(16) & !1;
         let mut r = Renderer::new(cal, aw, ah, in_w, in_h)?;
         let white = flat_frame(in_w, in_h, 180);
-        let fovs: Vec<f32> = (0..=9).map(|i| 20.0 + 4.0 * i as f32).collect(); // 20..56
-        let yaws: Vec<f32> = (0..=50).map(|i| -1.0 + 0.04 * i as f32).collect();
+        let fovs: Vec<f32> = (0..=6).map(|i| 20.0 + 6.0 * i as f32).collect(); // 20..56
+        let yaws: Vec<f32> = (0..=32).map(|i| -1.0 + 0.0625 * i as f32).collect();
         let cov = |r: &mut Renderer, y: f32, p: f32, f: f32| -> Result<Coverage> {
             r.set_fov(f);
             let px = r.render(&white, &white, y, p)?;
@@ -699,7 +699,7 @@ impl CoverageTable {
                 let mut bounds = [0f32; 2];
                 for (k, up) in [true, false].into_iter().enumerate() {
                     let (mut ok, mut bad) = (mid, if up { 0.9 } else { -0.9 });
-                    for _ in 0..12 {
+                    for _ in 0..8 {
                         let m = 0.5 * (ok + bad);
                         if cov(&mut r, y, m, f)?.total == 0 {
                             ok = m;

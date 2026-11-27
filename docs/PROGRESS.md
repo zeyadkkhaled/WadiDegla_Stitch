@@ -225,3 +225,34 @@ stretching, 8.6 % filled corners); the real fix is the **curved (cylindrical) pr
 
 Before/after: `docs/framing/short_v01flat_vs_v02curved.jpg`, `docs/framing/full_v01flat_vs_v02curved.jpg`.
 Full match run (once): prepare 16 min (both halves, GPU tone-mapping), 5-min curved export 2.5 min.
+
+## Part 3 - Broadcast (2026-11-27)
+
+**Root cause: Broadcast never ran AI detection in v0.1.0 / v0.1.1.** The release builds use ONNX Runtime with
+`load-dynamic`, and that feature did not switch on reco-autocam's `ort` feature, so no detector was compiled in. The
+panner got no players, kept its start pose, and the "AI camera" never moved. Model file, path and SHA were fine.
+Fixed in `core-ext/Cargo.toml` (`load-dynamic` now enables `ort` in reco-autocam and reco-detect).
+
+- **Diagnostics**: every Broadcast export logs the model path / size / SHA-256, the ONNX Runtime library and the
+  execution providers that started (`["DirectML", "CPU"]` here). An export stops with a clear message when no
+  provider starts; *Export diagnostics* includes `ai.json`.
+- **Tuning** (`broadcast.rs`): Follow *Ball / Balanced (default) / Players*; Camera speed *Calm / Normal (default) /
+  Fast* (max pan speed, smoothing, dead zone); narrowest zoom = 1/3 of the pitch width; the camera is clamped so it
+  never shows empty canvas; detections outside the pitch outline are ignored (reco's field ROI).
+- **Debug overlay** (`pano overlay`): full panorama with raw detections (grey), tracked players (white), ball
+  (yellow), panner target (red) and the virtual camera (green), the broadcast output below.
+  `docs/broadcast/short_overlay_t*.jpg`, `docs/broadcast/full_overlay_t*.jpg`.
+- **App**: Follow and Camera speed in Export, "30-second broadcast preview", warning with ETA when the AI can only
+  use the processor, "AI isn't working" message instead of a silent fixed camera.
+
+| Measured (RTX 3050 Ti laptop, DirectML + NVENC) | Short pair, 45 s | Full half, 10:00-15:00 |
+|---|---|---|
+| Frames with ball or player-group centre in frame | **100 %** | **98.9 %** |
+| Ball detected / ball in frame when detected | 0 frames (too small) | 708 frames / 85.6 % |
+| Players tracked per frame | ~23 | ~25 |
+| Camera pan range / mean speed / max speed | 23 deg / 2.1 / 25 deg/s | 49 deg / 1.6 / 17 deg/s |
+| Empty canvas pixels at the border (6 samples) | 0-89 (railing shadow) | 0-231 of 2 M |
+| Speed | 27.7 fps | **30.1 fps** (realtime) |
+
+reco's own panner defaults (what v0.1 would have used with detection working) gave 98.3 % and 78 % for the ball, but
+moved too little. The ball is small at panorama resolution; ball-first tracking with tiled detection is in BACKLOG.

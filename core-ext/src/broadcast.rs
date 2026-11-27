@@ -41,6 +41,8 @@ pub enum Speed {
     Normal,
     /// Catches fast breaks quickly.
     Fast,
+    /// reco's own defaults (what v0.1.x used) - for comparison.
+    RecoDefault,
 }
 
 /// Broadcast options chosen in the app.
@@ -61,6 +63,10 @@ pub struct BroadcastOptions {
 /// the halfway line, players small and far away.
 pub fn panner_config(o: &BroadcastOptions, pitch_span_rad: Option<f32>, aspect: f32) -> reco_autocam::panners::FieldPannerConfig {
     let mut c = reco_autocam::panners::FieldPannerConfig::default();
+    if o.speed == Speed::RecoDefault {
+        c.ball_weight = 0.20;
+        return c;
+    }
     c.ball_weight = match o.follow {
         Follow::Ball => 0.8,
         Follow::Balanced => 0.4,
@@ -70,6 +76,7 @@ pub fn panner_config(o: &BroadcastOptions, pitch_span_rad: Option<f32>, aspect: 
         Speed::Calm => (0.18, 0.010, 0.16, 0.05),
         Speed::Normal => (0.32, 0.018, 0.10, 0.08),
         Speed::Fast => (0.55, 0.035, 0.05, 0.14),
+        Speed::RecoDefault => unreachable!(),
     };
     c.max_velocity_rad_per_sec = vmax;
     c.cluster_alpha = alpha;
@@ -350,7 +357,8 @@ impl Canvas {
 fn to_px(v: &FullPitchView, w: u32, h: u32, yaw: f32, pitch: f32) -> (f32, f32) {
     let tan_v = (v.fov.to_radians() * 0.5).tan();
     let half_h = v.aspect * tan_v;
-    let x = w as f32 * 0.5 * (1.0 + (yaw - v.yaw) / half_h);
+    // reco: positive yaw turns left.
+    let x = w as f32 * 0.5 * (1.0 - (yaw - v.yaw) / half_h);
     let y = h as f32 * 0.5 * (1.0 - (pitch.tan() - v.pitch.tan()) / tan_v);
     (x, y)
 }

@@ -210,6 +210,19 @@ pub fn run_export(
     if req.mode == ViewMode::Broadcast {
         let m = req.model.as_ref().ok_or_else(|| anyhow!("broadcast view needs the AI model file"))?;
         reco_autocam::validate_model_path(m).map_err(|e| anyhow!("AI model: {e}"))?;
+        let diag = crate::broadcast::ai_diagnostics(m);
+        if diag.providers.is_empty() {
+            bail!(
+                "The AI camera cannot run: no AI engine is available ({}). The Broadcast view would not move.",
+                diag.provider_errors.join("; ")
+            );
+        }
+        if !diag.gpu() {
+            on_progress(&ExportProgress {
+                stage: "AI camera running on the processor (no graphics-card acceleration) - this export will be slow".into(),
+                ..Default::default()
+            });
+        }
     }
     let fps = media::probe(&req.left)?.fps();
     let segs: Vec<Segment> = if req.segments.is_empty() {

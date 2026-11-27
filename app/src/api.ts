@@ -189,7 +189,9 @@ export const api = {
     broadcast_size: [number, number];
     quality: string;
     preview_secs: number | null;
+    broadcast_opts?: { follow: Follow; speed: Speed };
   }) => invoke<number[]>("start_export", { opts }),
+  aiStatus: () => invoke<AiDiagnostics | null>("ai_status"),
   listJobs: () => invoke<JobInfo[]>("list_jobs"),
   cancelJob: (id: number) => invoke<void>("cancel_job", { id }),
   clearFinishedJobs: () => invoke<void>("clear_finished_jobs"),
@@ -214,4 +216,15 @@ export function fmtBytes(b: number): string {
 
 export function errText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+}
+
+export type Follow = "ball" | "balanced" | "players";
+export type Speed = "calm" | "normal" | "fast";
+export interface AiDiagnostics {
+  model: string;
+  model_bytes: number;
+  model_sha256: string;
+  providers: string[];
+  provider_errors: string[];
+  ort_library: string | null;
 }
