@@ -50,6 +50,25 @@ enum Cmd {
     },
     /// Audio sync analysis.
     Sync { left: PathBuf, right: PathBuf },
+    /// Detect the phone / lens per camera (metadata, else scored candidates).
+    DetectLens {
+        /// Prepared left video.
+        left: PathBuf,
+        /// Prepared right video.
+        right: PathBuf,
+        /// Original left recording (metadata); default = `left`.
+        #[arg(long)]
+        left_orig: Option<PathBuf>,
+        /// Original right recording (metadata); default = `right`.
+        #[arg(long)]
+        right_orig: Option<PathBuf>,
+        /// Sync offset (frames); measured when omitted.
+        #[arg(long, allow_hyphen_values = true)]
+        sync: Option<i64>,
+        /// Only print the metadata tags.
+        #[arg(long)]
+        tags_only: bool,
+    },
     /// Calibrate with the default lens preset and audio sync.
     Calibrate {
         left: PathBuf,
@@ -294,6 +313,80 @@ fn main() -> Result<()> {
             let r = sync::analyse(&left, &right, fps)?;
             println!("{}", serde_json::to_string_pretty(&r)?);
             eprintln!("sync took {:.1}s", t.elapsed().as_secs_f64());
+        }
+        Cmd::DetectLens { left, right, left_orig, right_orig, sync: sync_arg, tags_only } => {
+            let lo = left_orig.unwrap_or_else(|| left.clone());
+            let ro = right_orig.unwrap_or_else(|| right.clone());
+            if tags_only {
+                for p in [&lo, &ro] {
+                    let id = panorama_core::lensdetect::identify(p)?;
+                    println!("{}: {:?} / {:?} focal35 {:?} encoder {:?}", p.display(), id.make, id.model, id.focal_35mm, id.encoder);
+                }
+                return Ok(());
+            }
+            let li = media::probe(&left)?;
+            let ri = media::probe(&right)?;
+            let off = match sync_arg {
+                Some(s) => s,
+                None => sync::analyse(&left, &right, li.fps())?.offset_frames,
+            };
+            let (w, h) = (li.width, li.height);
+            let (l2, r2) = (left.clone(), right.clone());
+            let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams, rp: &panorama_core::reco_core::calibration::CameraParams| {
+                let t0 = std::time::Instant::now();
+                let r = calibrate::calibrate(&calibrate::CalibrateRequest {
+                    left: l2.clone(),
+                    right: r2.clone(),
+                    left_lens: lp.clone(),
+                    right_lens: rp.clone(),
+                    sync_offset_frames: off,
+                    num_frames: 6,
+                    skip_start_secs: 0.0,
+                    skip_end_secs: 0.0,
+                    field_roi: None,
+                });
+                match r {
+                    Ok(o) => {
+                        eprintln!("  calibrated in {:.0}s: conf {:.3}, {} matches, err {:?}", t0.elapsed().as_secs_f64(), o.confidence, o.total_matches, o.mean_error_px);
+                        Some((o.confidence, o.total_matches, o.mean_error_px))
+                    }
+                    Err(e) => {
+                        eprintln!("  calibration failed: {e:#}");
+                        None
+                    }
+                }
+            };
+            let lo_v = [lo];
+            let ro_v = [ro];
+            let res = panorama_core::lensdetect::detect(
+                &panorama_core::lensdetect::DetectInput {
+                    left_originals: &lo_v,
+                    right_originals: &ro_v,
+                    left: &left,
+                    right: &right,
+                    width: w,
+                    height: h,
+                    left_duration: li.duration,
+                    right_duration: ri.duration,
+                },
+                &mut cal,
+                |s| eprintln!("{s}"),
+            )?;
+            for (side, d) in ["left", "right"].iter().zip(res.iter()) {
+                println!("{side}: {}", d.summary());
+                for s in &d.scored {
+                    println!(
+                        "    {:<28} score {:.3}  line {:>6}  conf {:>5}  matches {:>5}  err {}",
+                        panorama_core::lensdetect::short_label(&s.candidate),
+                        s.score,
+                        s.line_rms_deg.map(|v| format!("{v:.3}")).unwrap_or("-".into()),
+                        s.calib_confidence.map(|v| format!("{v:.2}")).unwrap_or("-".into()),
+                        s.matches.map(|v| v.to_string()).unwrap_or("-".into()),
+                        s.reproj_px.map(|v| format!("{v:.2}")).unwrap_or("-".into()),
+                    );
+                }
+            }
+            println!("{}", serde_json::to_string(&res.iter().map(|d| (d.summary(), d.choice.candidate.clone())).collect::<Vec<_>>())?);
         }
         Cmd::Calibrate {
             left,

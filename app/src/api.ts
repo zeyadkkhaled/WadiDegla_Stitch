@@ -111,6 +111,7 @@ export type Venue = {
   manual: [number, number, number] | null;
   framing_confirmed: boolean;
   updated: string;
+  lens_info?: [LensInfo, LensInfo] | null;
 };
 
 export type JobInfo = {
@@ -194,8 +195,8 @@ export const api = {
     id: string;
     venue_name: string;
     venue_id: string | null;
-    left_lens: LensChoice;
-    right_lens: LensChoice;
+    left_lens: LensChoice | null;
+    right_lens: LensChoice | null;
     field_roi: FieldRoi | null;
   }) => invoke<number>("start_calibration", { req }),
   saveVenueRoi: (venueId: string, fieldRoi: FieldRoi | null) => invoke<Venue>("save_venue_roi", { venueId, fieldRoi }),
@@ -209,6 +210,7 @@ export const api = {
   cleanMatch: (id: string) => invoke<number>("clean_match", { id }),
   startReprepare: (id: string) => invoke<number>("start_reprepare", { id }),
   aiStatus: () => invoke<AiDiagnostics | null>("ai_status"),
+  cameraIds: (id: string) => invoke<CameraIds>("camera_ids", { id }),
   listJobs: () => invoke<JobInfo[]>("list_jobs"),
   cancelJob: (id: number) => invoke<void>("cancel_job", { id }),
   clearFinishedJobs: () => invoke<void>("clear_finished_jobs"),
@@ -303,4 +305,26 @@ export interface DiskStatus {
   output_dir: string;
   output_free: number | null;
   work_bytes: number;
+}
+
+export interface CameraId {
+  make: string | null;
+  model: string | null;
+  software: string | null;
+  lens_model: string | null;
+  focal_mm: number | null;
+  focal_35mm: number | null;
+  encoder: string | null;
+}
+export interface CameraIds {
+  left: CameraId;
+  right: CameraId;
+  left_lens: LensChoice | null;
+  right_lens: LensChoice | null;
+}
+export interface LensInfo {
+  summary: string;
+  source: "metadata" | "auto" | "manual" | "fallback";
+  confidence: number;
+  camera_model: string | null;
 }

@@ -582,10 +582,8 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
 #[tauri::command]
 fn lens_search(query: String, width: u32, height: u32) -> Vec<LensCandidate> {
     if query.trim().is_empty() {
-        return lens::ranked_for_model("iPhone 13", width.max(1), height.max(1))
-            .into_iter()
-            .take(30)
-            .collect();
+        // Common phone main lenses (+ ultra-wides) instead of one fixed model.
+        return panorama_core::lensdetect::generic_candidates(width.max(1), height.max(1));
     }
     lens::search(&query, width, height)
 }
@@ -643,9 +641,40 @@ struct CalibrateReq {
     id: String,
     venue_name: String,
     venue_id: Option<String>,
-    left_lens: LensChoice,
-    right_lens: LensChoice,
+    /// None = detect automatically.
+    left_lens: Option<LensChoice>,
+    /// None = detect automatically.
+    right_lens: Option<LensChoice>,
     field_roi: Option<FieldRoi>,
+}
+
+/// What the original files say about each phone (metadata only, quick).
+#[derive(Serialize)]
+struct CameraIds {
+    left: panorama_core::lensdetect::CameraId,
+    right: panorama_core::lensdetect::CameraId,
+    /// Preset each would get from its metadata (None = needs detection).
+    left_lens: Option<LensChoice>,
+    right_lens: Option<LensChoice>,
+}
+
+#[tauri::command]
+async fn camera_ids(state: State<'_, AppState>, id: String) -> CmdResult<CameraIds> {
+    let lib = state.library().map_err(err)?;
+    let m = lib.load_match(&id).map_err(err)?;
+    let (w, h) = m.prepared.as_ref().map(|p| (p.target.width, p.target.height)).unwrap_or((1920, 1080));
+    tauri::async_runtime::spawn_blocking(move || {
+        let ident = |files: &Vec<PathBuf>| files.first().and_then(|p| panorama_core::lensdetect::identify(p).ok()).unwrap_or_default();
+        let (l, r) = (ident(&m.left_files), ident(&m.right_files));
+        let preset = |c: &panorama_core::lensdetect::CameraId| {
+            c.model.as_ref().and_then(|model| {
+                lens::preset_for_model(model, w, h).filter(|ch| ch.candidate.as_ref().is_some_and(|k| k.camera.to_lowercase().ends_with(&model.to_lowercase())))
+            })
+        };
+        Ok(CameraIds { left_lens: preset(&l), right_lens: preset(&r), left: l, right: r })
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Auto-calibrate (background job): calibration + full-pitch view -> venue.
@@ -667,7 +696,6 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
         "calibrate",
         &title,
         Box::new(move |rep| {
-            rep.update(0.05, "Matching the two cameras", None, None);
             // Sample frames inside the suggested match window when known
             // (avoids moments when the phones were still being set up).
             let (skip_start, skip_end) = m
@@ -675,11 +703,84 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 .as_ref()
                 .map(|s| (s.start, (tl.duration() - s.end).max(0.0)))
                 .unwrap_or((0.0, 0.0));
+            // Lenses: chosen by hand, or detected per camera (metadata, else
+            // by calibration quality).
+            let p0 = m.prepared.as_ref().expect("prepared");
+            let manual_info = |c: &LensChoice| panorama_core::project::LensInfo {
+                summary: c.candidate.as_ref().map(|k| format!("{} (chosen by hand)", panorama_core::lensdetect::short_label(k))).unwrap_or_else(|| "custom profile (chosen by hand)".into()),
+                source: panorama_core::lensdetect::LensSource::Manual,
+                confidence: 1.0,
+                camera_model: None,
+            };
+            let (left_lens, right_lens, lens_info) = if let (Some(a), Some(b)) = (&req.left_lens, &req.right_lens) {
+                (a.clone(), b.clone(), [manual_info(a), manual_info(b)])
+            } else {
+                rep.update(0.02, "Identifying the phones and lenses", None, None);
+                let (l3, r3) = (l.clone(), r.clone());
+                let (ss, se) = (tl.to_left(skip_start), skip_end);
+                let cancel = rep.cancel.clone();
+                let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams, rp: &panorama_core::reco_core::calibration::CameraParams| {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return None;
+                    }
+                    calibrate::calibrate(&calibrate::CalibrateRequest {
+                        left: l3.clone(),
+                        right: r3.clone(),
+                        left_lens: lp.clone(),
+                        right_lens: rp.clone(),
+                        sync_offset_frames: tl.offset_frames,
+                        num_frames: 6,
+                        skip_start_secs: ss,
+                        skip_end_secs: se,
+                        field_roi: None,
+                    })
+                    .ok()
+                    .map(|o| (o.confidence, o.total_matches, o.mean_error_px))
+                };
+                let rep2 = rep.clone();
+                let mut steps = 0.0f64;
+                let det = panorama_core::lensdetect::detect(
+                    &panorama_core::lensdetect::DetectInput {
+                        left_originals: &m.left_files,
+                        right_originals: &m.right_files,
+                        left: &l,
+                        right: &r,
+                        width: p0.target.width,
+                        height: p0.target.height,
+                        left_duration: p0.left.info.duration,
+                        right_duration: p0.right.info.duration,
+                    },
+                    &mut cal,
+                    |s| {
+                        steps += 1.0;
+                        rep2.update((0.02 + steps * 0.05).min(0.45), s, None, None);
+                    },
+                )?;
+                if rep.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    anyhow::bail!("cancelled");
+                }
+                for (side, d) in ["left", "right"].iter().zip(det.iter()) {
+                    log::info!("lens {side}: {} [{:?}]", d.summary(), d.camera.model);
+                }
+                let info = |d: &panorama_core::lensdetect::LensDetection| panorama_core::project::LensInfo {
+                    summary: d.summary(),
+                    source: d.source,
+                    confidence: d.confidence,
+                    camera_model: d.camera.display(),
+                };
+                let [dl, dr] = det;
+                let a = req.left_lens.clone().unwrap_or_else(|| dl.choice.clone());
+                let b = req.right_lens.clone().unwrap_or_else(|| dr.choice.clone());
+                let il = if req.left_lens.is_some() { manual_info(&a) } else { info(&dl) };
+                let ir = if req.right_lens.is_some() { manual_info(&b) } else { info(&dr) };
+                (a, b, [il, ir])
+            };
+            rep.update(0.5, "Matching the two cameras", None, None);
             let mut req2 = calibrate::CalibrateRequest {
                 left: l.clone(),
                 right: r.clone(),
-                left_lens: req.left_lens.params.clone(),
-                right_lens: req.right_lens.params.clone(),
+                left_lens: left_lens.params.clone(),
+                right_lens: right_lens.params.clone(),
                 sync_offset_frames: tl.offset_frames,
                 num_frames: 8,
                 skip_start_secs: tl.to_left(skip_start),
@@ -722,8 +823,8 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
             let mut venue = Venue {
                 id: req.venue_id.clone().unwrap_or_else(|| slug(&req.venue_name)),
                 name: req.venue_name.clone(),
-                left_lens: Some(req.left_lens.clone()),
-                right_lens: Some(req.right_lens.clone()),
+                left_lens: Some(left_lens.clone()),
+                right_lens: Some(right_lens.clone()),
                 calibration: Some(out.calibration.clone()),
                 field_roi,
                 full_pitch_views: Vec::new(),
@@ -733,6 +834,7 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 manual: None,
                 framing_confirmed: false,
                 updated: now(),
+                lens_info: Some(lens_info),
             };
             for (i, (w, h)) in [(3840u32, 1080u32), (1920, 1080)].into_iter().enumerate() {
                 venue.resolve_view(w, h)?;
@@ -1708,6 +1810,7 @@ pub fn run() {
             set_segments,
             start_export,
             ai_status,
+            camera_ids,
             save_clock,
             estimate_export,
             match_space,

@@ -51,6 +51,22 @@ pub struct Venue {
     pub framing_confirmed: bool,
     /// Last modified (RFC 3339).
     pub updated: String,
+    /// How each lens was chosen (shown in Venue setup).
+    #[serde(default)]
+    pub lens_info: Option<[LensInfo; 2]>,
+}
+
+/// Short record of a lens decision for one camera.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LensInfo {
+    /// "iPhone 14 Pro, 1x (from file metadata)".
+    pub summary: String,
+    /// metadata | auto | manual | fallback.
+    pub source: crate::lensdetect::LensSource,
+    /// 0-1.
+    pub confidence: f64,
+    /// Phone model from the file, if any.
+    pub camera_model: Option<String>,
 }
 
 fn default_framing() -> crate::view::Framing {

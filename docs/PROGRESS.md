@@ -348,3 +348,31 @@ tagged. v0.1 would have written ~5.3 GB for the same part. Frame: `docs/quality/
 | Broadcast | camera never moved (no detector in the build) | follows play: 98.9 % in frame, 30 fps on the GPU |
 | Working files after export | kept (~9 GB per half) | deleted automatically, re-created when needed |
 | Disk on this PC (D:) | 53 GB free at the start of today's runs | 63 GB free after clean-up |
+
+# Round 3 (v0.3)
+
+## Part 1 - Phone and lens detected per camera (2026-11-27)
+
+- `lensdetect.rs`: every format + stream tag of each original file (Apple `make/model/software`, Android
+  manufacturer/model, lens model, focal length, 35 mm-equivalent, encoder). Each camera is handled on its own.
+- Known model -> that model's main (1x) profile, or its ultra-wide when the 35 mm focal / lens name says 0.5x.
+- No metadata -> 14 candidate profiles (recent iPhone mains, three iPhone ultra-wides, Galaxy / Pixel / OnePlus
+  mains, near-duplicates dropped). First pass: straightness of the far touchline after undistorting it with each
+  profile (rejects wrong lens types, e.g. ultra-wide 0.77 deg vs main 0.40 deg RMS). Then a real calibration for the
+  best 3 per camera + the old default, the other camera fixed: score = reprojection error (most weight), matches,
+  reco confidence (it is 1.00 for every plausible profile here, so it can't separate them), straightness.
+  Confidence = softmax margin over the calibrated candidates.
+- Venue setup: "Left: iPhone 14 Pro, 1x (from file metadata)" / "best match ..., auto-detected, NN % confidence",
+  per camera, with **Change** (lens picker) and **Detect automatically**. Low confidence is shown in amber. The
+  hard-coded iPhone 13 default is only the last resort; the empty lens search lists common phones instead.
+- Detection runs inside Auto-calibrate (adds ~1-1.5 min when a camera has no metadata, 0 s when both have).
+
+| Pair / camera | Metadata | Detected (source, score, confidence) | Previously used: iPhone 13 1x |
+|---|---|---|---|
+| Short, left | none | iPhone 11, 1x (auto, 0.79, 77 %): err 0.20 px, 852 matches | 0.73: err 0.26 px, 640 matches |
+| Short, right | none | iPhone 11, 1x (auto, 0.81, 99 %): err 0.20 px, 852 matches | 0.59: err 1.16 px, 624 matches |
+| Full half, left (HandBrake re-encode) | stripped | Galaxy S23 Ultra 1x (auto, 0.86, 49 %) ~ tie with iPhone 11 1x (0.85: err 0.10 px, 793 matches) | 0.52: err 2.48 px |
+| Full half, right (.MOV) | iPhone 14 Pro, iOS 26.6.1 | **iPhone 14 Pro, 1x (metadata)** | - |
+
+The full-half left camera can't be told apart reliably (49 %): both best candidates are ~26 mm main lenses with very
+similar distortion. Any of them stitches far better than the old fixed iPhone 13 profile (2.48 px error).

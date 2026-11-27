@@ -113,7 +113,8 @@ pub fn scale_to(p: &CameraParams, w: u32, h: u32) -> CameraParams {
     out
 }
 
-/// The client's default: iPhone 13, 1x main ("Wide") lens.
+/// Last-resort default when a camera has no metadata and detection failed:
+/// iPhone 13, 1x main ("Wide") lens.
 ///
 /// Tries plain iPhone 13 first, then 13 Pro / Pro Max (whose wide lens is a
 /// close match and is what worked in testing), preferring same-aspect
