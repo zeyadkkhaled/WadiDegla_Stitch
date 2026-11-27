@@ -36,8 +36,8 @@ The version number in the app is taken from the tag automatically.
 
 GitHub → repository → **Actions** → "Release". It builds Windows, macOS Apple Silicon and macOS Intel, then:
 
-- creates the GitHub Release `vX.Y.Z` with the installers (`.exe`, `.dmg`), the signed updater files, `latest.json` and a source-code zip (required by the AGPL);
-- updates the special release named **`updater`** (do not delete it): `latest-beta.json` always, `latest.json` only for stable tags. The app polls these two files.
+- creates the GitHub Release `vX.Y.Z` (archive copy in the private repo) with the installers (`.exe`, `.dmg`), the signed updater files, `latest.json` and a source-code zip (required by the AGPL);
+- publishes the same files to the public `WadiDegla_Stitch-releases` repo and updates its release named **`updater`** (do not delete it): `latest-beta.json` always, `latest.json` only for stable tags. The app polls these two files.
 
 If a build fails, fix it, then re-run: Actions → Release → **Run workflow** → enter the tag.
 
@@ -56,14 +56,29 @@ Updates are signed so the app only installs genuine updates.
 
 **Back up the `.panorama-studio-keys` folder** (password manager or an encrypted USB stick). If the private key is lost, installed apps can no longer be updated automatically; users would have to reinstall manually once with a new key.
 
-## The repository must allow downloads
+## Where releases go (public downloads)
 
-The app downloads `latest.json` and the installers from GitHub Releases **without logging in**. That only works if the release files are public:
+The code stays private in `zeyadkkhaled/WadiDegla_Stitch`. Installers, update files and the AGPL source zip are
+published to the **public** repo `zeyadkkhaled/WadiDegla_Stitch-releases`, because the app downloads updates without
+logging in. Users download from https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/latest.
 
-- either make `WadiDegla_Stitch` public (fine under the AGPL, which requires offering the source to users anyway),
-- or create a public repository just for releases and change the two URLs in `app/src-tauri/src/lib.rs` (`updater_url`) and `tauri.conf.json` (`plugins.updater.endpoints`), plus `--repo` in the workflow's publish steps.
+The workflow always keeps an archive copy in the private repo. To publish to the public repo it needs one secret,
+set once:
 
-While the repository is private, the update check fails quietly (the app simply says nothing).
+1. GitHub → your avatar → **Settings → Developer settings → Personal access tokens → Fine-grained tokens →
+   Generate new token**. Repository access: **Only select repositories → WadiDegla_Stitch-releases**.
+   Permissions: **Contents: Read and write**. Expiration: up to 1 year (set a reminder to renew).
+2. Copy the token, then in PowerShell (paste it when asked):
+
+   ```powershell
+   gh secret set RELEASES_TOKEN --repo zeyadkkhaled/WadiDegla_Stitch
+   ```
+
+Without that secret the build still succeeds (with a warning) and you publish with one command on this PC:
+
+```powershell
+bash scripts/mirror-release.sh v0.1.2
+```
 
 ## Turning on code signing later
 

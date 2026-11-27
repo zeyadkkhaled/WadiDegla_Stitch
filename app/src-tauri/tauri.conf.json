@@ -70,7 +70,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY0QTU2OEVDODYyOEJFNTAKUldSUXZpaUc3R2lsOUxaMEk3QjNzSG9xNFREZWFSRHFZR1d3STRjcEN6SERsTkZQNGFyOEFMcG4K",
       "endpoints": [
-        "https://github.com/zeyadkkhaled/WadiDegla_Stitch/releases/download/updater/latest.json"
+        "https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/download/updater/latest.json"
       ],
       "windows": {
         "installMode": "passive"

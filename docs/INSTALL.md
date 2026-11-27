@@ -1,6 +1,6 @@
 # Installing Panorama Studio
 
-Download the installer for your computer from the latest GitHub Release:
+Download the installer for your computer from https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/latest :
 
 | Computer | File |
 |---|---|

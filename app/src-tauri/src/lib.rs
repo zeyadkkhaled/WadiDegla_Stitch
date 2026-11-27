@@ -111,7 +111,7 @@ fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
         lens_profiles: lens::database_size(),
         log_dir: state.log_dir.display().to_string(),
         library_dir: state.settings.lock().unwrap().library_dir.display().to_string(),
-        source_url: "https://github.com/zeyadkkhaled/WadiDegla_Stitch".into(),
+        source_url: "https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases".into(),
     }
 }
 
@@ -1025,7 +1025,7 @@ fn updater_url(channel: &str) -> String {
     if let Ok(u) = std::env::var("PANO_UPDATE_URL") {
         return u;
     }
-    let repo = "https://github.com/zeyadkkhaled/WadiDegla_Stitch/releases/download/updater";
+    let repo = "https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/download/updater";
     if channel == "beta" {
         format!("{repo}/latest-beta.json")
     } else {

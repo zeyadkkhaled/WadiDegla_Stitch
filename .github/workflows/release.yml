@@ -241,6 +241,7 @@ jobs:
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PUBLIC_REPO: zeyadkkhaled/WadiDegla_Stitch-releases
     steps:
       - uses: actions/checkout@v4
         with:
@@ -261,10 +262,12 @@ jobs:
           if [ ! -s notes.md ]; then echo "Panorama Studio $TAG" > notes.md; fi
           cat notes.md
 
+      # Installers and update files are served from the PUBLIC releases repo
+      # (the app downloads without logging in); this private repo keeps a copy.
       - name: latest.json
-        run: python3 scripts/make-latest-json.py "$TAG" artifacts notes.md "https://github.com/${{ github.repository }}/releases/download/$TAG" > artifacts/latest.json && cat artifacts/latest.json
+        run: python3 scripts/make-latest-json.py "$TAG" artifacts notes.md "https://github.com/${PUBLIC_REPO}/releases/download/$TAG" > artifacts/latest.json && cat artifacts/latest.json
 
-      - name: Create GitHub Release
+      - name: Archive release in this repo
         run: |
           pre=""
           if echo "$TAG" | grep -qE "(alpha|beta|rc)"; then pre="--prerelease"; fi
@@ -272,13 +275,16 @@ jobs:
           gh release create "$TAG" --title "Panorama Studio $TAG" --notes-file notes.md $pre \
             artifacts/*.exe artifacts/*.dmg artifacts/*.tar.gz artifacts/*.sig artifacts/*-source.zip artifacts/latest.json
 
-      # Fixed "updater" release that the app polls: latest-beta.json gets every
-      # release, latest.json only stable ones.
-      - name: Update the updater channel files
+      # Needs a token that can write to the public repo (fine-grained PAT with
+      # Contents: read and write on it), stored as the RELEASES_TOKEN secret.
+      # Without it, run scripts/mirror-release.sh <tag> on a logged-in machine.
+      - name: Publish to the public releases repo
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
-          gh release view updater >/dev/null 2>&1 || gh release create updater --title "Updater feed (do not delete)" --notes "Update manifests polled by Panorama Studio." --latest=false
-          cp artifacts/latest.json latest-beta.json
-          gh release upload updater latest-beta.json --clobber
-          if ! echo "$TAG" | grep -qE "(alpha|beta|rc)"; then
-            gh release upload updater artifacts/latest.json --clobber
+          if [ -z "$RELEASES_TOKEN" ]; then
+            echo "::warning::RELEASES_TOKEN not set - run scripts/mirror-release.sh $TAG to publish to $PUBLIC_REPO"
+            exit 0
           fi
+          export GH_TOKEN="$RELEASES_TOKEN"
+          bash scripts/publish-public.sh "$TAG" artifacts notes.md

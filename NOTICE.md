@@ -1,7 +1,7 @@
 # Notices
 
 Panorama Studio is free software, licensed **AGPL-3.0-only** (see `LICENSE`).
-Source code: https://github.com/zeyadkkhaled/WadiDegla_Stitch
+Source code: attached to every release at https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases
 
 It is built on and includes:
 

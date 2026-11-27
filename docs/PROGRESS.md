@@ -158,3 +158,12 @@ installer, signed auto-update (demonstrated locally), CI release workflow, user/
 2. Test the `.dmg` on the friend's Mac (`docs/INSTALL.md`).
 3. Record a full match with both halves (and identical phone settings) to validate half-time detection.
 4. BACKLOG: cylindrical full-pitch projection, decoder-side scaling instead of re-encoding, detector-based kick-off.
+
+## Follow-up - public releases repo (2026-11-27)
+
+Auto-update could not work while release files lived in the private repo (anonymous requests got 404).
+Created the public repo **zeyadkkhaled/WadiDegla_Stitch-releases** (downloads README only - no code). The app's
+updater endpoints and "Source code" link now point there; CI publishes there when the `RELEASES_TOKEN` secret is
+set, otherwise `scripts/mirror-release.sh <tag>` copies a CI release over with the local `gh` login. v0.1.0 was
+mirrored; `updater/latest.json` and `latest-beta.json` return 200 anonymously. Installed v0.1.0 still points at the
+old private URL, so v0.1.1 must be installed once by hand; updates work automatically from there.

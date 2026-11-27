@@ -13,3 +13,5 @@ dist/
 *.key
 deps/
 out/
+*.exe
+*.dmg

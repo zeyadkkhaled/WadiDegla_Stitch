@@ -5,7 +5,12 @@ section below (`## 0.1.1`, ...).
 
 ## 0.1.1
 
-- Test release for the self-update path (no functional changes).
+- Updates now come from the public download page, so automatic updates work from this version on.
+  (Version 0.1.0 cannot update itself - install 0.1.1 once by hand.)
+- Broadcast view: the AI camera no longer shows black areas below the halfway line.
+- Field outline: quick clicks no longer lose points.
+- Export progress: correct speed and time left; shows "finding the start point" while seeking.
+- Smaller temporary files while preparing videos.
 
 ## 0.1.0
 
