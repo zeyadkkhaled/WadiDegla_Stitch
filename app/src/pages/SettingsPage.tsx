@@ -69,6 +69,12 @@ export default function SettingsPage() {
             </select>
           </div>
           <div>
+            <label className="label">{t.settings.design}</label>
+            <select className="input mb-3" value={s.design ?? "floodlight"} onChange={(e) => setS({ ...s, design: e.target.value as "floodlight" | "matchday" | "pitchside" })}>
+              <option value="floodlight">{t.settings.designs.floodlight}</option>
+              <option value="matchday">{t.settings.designs.matchday}</option>
+              <option value="pitchside">{t.settings.designs.pitchside}</option>
+            </select>
             <label className="label">{t.settings.theme}</label>
             <select className="input" value={s.theme} onChange={(e) => setS({ ...s, theme: e.target.value as "dark" | "light" })}>
               <option value="dark">{t.settings.dark}</option>

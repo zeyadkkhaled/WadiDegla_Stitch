@@ -33,7 +33,12 @@ const BC_SIZES: [number, number, string][] = [
   [1280, 720, "1280 x 720"],
 ];
 type Quality = "draft" | "standard" | "high" | "archive";
-const Q_VALUE: Record<Quality, number> = { draft: 26, standard: 36, high: 50, archive: 75 };
+const Q_VALUE: Record<Quality, number> = {
+  draft: 26,
+  standard: 36,
+  high: 50,
+  archive: 75,
+};
 
 export default function StepExport({ m }: { m: MatchProject }) {
   const { settings, jobs } = useStore();
@@ -42,8 +47,11 @@ export default function StepExport({ m }: { m: MatchProject }) {
   const [fullSize, setFullSize] = useState(1);
   const [customW, setCustomW] = useState(3200);
   const [bcSize, setBcSize] = useState(1);
-  const [quality, setQuality] = useState<Quality>((settings?.default_quality as Quality) ?? "standard");
+  const [quality, setQuality] = useState<Quality>(
+    (settings?.default_quality as Quality) ?? "standard",
+  );
   const [advanced, setAdvanced] = useState(false);
+  const [showAdv, setShowAdv] = useState(false);
   const [qValue, setQValue] = useState<number | null>(null);
   const [codec, setCodec] = useState("hevc");
   const [codecs, setCodecs] = useState<[string, string, boolean][]>([]);
@@ -55,12 +63,17 @@ export default function StepExport({ m }: { m: MatchProject }) {
   const [ai, setAi] = useState<AiDiagnostics | null | undefined>(undefined);
   const [est, setEst] = useState<ExportEstimate | null>(null);
   const [estimating, setEstimating] = useState(false);
-  const [clock, setClock] = useState<ClockOptions>(() => m.clock ?? defaultClock(m));
+  const [clock, setClock] = useState<ClockOptions>(
+    () => m.clock ?? defaultClock(m),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.aiStatus().then(setAi).catch(() => setAi(null));
+    api
+      .aiStatus()
+      .then(setAi)
+      .catch(() => setAi(null));
     api
       .outputCodecs()
       .then((c) => {
@@ -71,10 +84,15 @@ export default function StepExport({ m }: { m: MatchProject }) {
   }, []);
 
   const aiOk = ai === undefined || (ai !== null && ai.providers.length > 0);
-  const aiCpu = ai != null && ai.providers.length > 0 && ai.providers.every((p) => p === "CPU");
+  const aiCpu =
+    ai != null &&
+    ai.providers.length > 0 &&
+    ai.providers.every((p) => p === "CPU");
   const total = m.segments.reduce((a, s) => a + (s.end - s.start), 0);
   const myJobs = jobs.filter((j) => j.match_id === m.id && j.kind === "export");
-  const clips = m.segments.length > (m.main_parts ?? m.segments.length) || m.segments.length > 2;
+  const clips =
+    m.segments.length > (m.main_parts ?? m.segments.length) ||
+    m.segments.length > 2;
   // ~6 fps on a typical laptop processor (measured GPU speed is ~28 fps).
   const cpuEta = fmtTime((total * 30) / 6);
 
@@ -90,7 +108,10 @@ export default function StepExport({ m }: { m: MatchProject }) {
     full_pitch: only ? false : full,
     broadcast: only ? true : bc,
     full_size: fullDims,
-    broadcast_size: [BC_SIZES[bcSize][0], BC_SIZES[bcSize][1]] as [number, number],
+    broadcast_size: [BC_SIZES[bcSize][0], BC_SIZES[bcSize][1]] as [
+      number,
+      number,
+    ],
     quality,
     preview_secs: preview,
     broadcast_opts: { follow, speed },
@@ -102,7 +123,23 @@ export default function StepExport({ m }: { m: MatchProject }) {
   });
 
   // Any change makes the last prediction stale.
-  useEffect(() => setEst(null), [full, bc, fullDims, bcSize, quality, advanced, qValue, codec, fpsOut, audio, follow, speed]);
+  useEffect(
+    () => setEst(null),
+    [
+      full,
+      bc,
+      fullDims,
+      bcSize,
+      quality,
+      advanced,
+      qValue,
+      codec,
+      fpsOut,
+      audio,
+      follow,
+      speed,
+    ],
+  );
 
   const go = async (preview: number | null, only?: "broadcast") => {
     setBusy(true);
@@ -137,11 +174,21 @@ export default function StepExport({ m }: { m: MatchProject }) {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Section title={t.export.fullPitch}>
           <label className="flex items-start gap-3 text-sm">
-            <input type="checkbox" className="mt-1" checked={full} onChange={(e) => setFull(e.target.checked)} />
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={full}
+              onChange={(e) => setFull(e.target.checked)}
+            />
             <span className="text-muted">{t.export.fullPitchHelp}</span>
           </label>
           <label className="label mt-3">{t.export.size}</label>
-          <select className="input" value={fullSize} onChange={(e) => setFullSize(Number(e.target.value))} disabled={!full}>
+          <select
+            className="input"
+            value={fullSize}
+            onChange={(e) => setFullSize(Number(e.target.value))}
+            disabled={!full}
+          >
             {FULL_SIZES.map((s, i) => (
               <option key={s[2]} value={i}>
                 {s[2]}
@@ -167,11 +214,22 @@ export default function StepExport({ m }: { m: MatchProject }) {
         </Section>
         <Section title={t.export.broadcast}>
           <label className="flex items-start gap-3 text-sm">
-            <input type="checkbox" className="mt-1" checked={bc} onChange={(e) => setBc(e.target.checked)} disabled={!aiOk} />
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={bc}
+              onChange={(e) => setBc(e.target.checked)}
+              disabled={!aiOk}
+            />
             <span className="text-muted">{t.export.broadcastHelp}</span>
           </label>
           <label className="label mt-3">{t.export.size}</label>
-          <select className="input" value={bcSize} onChange={(e) => setBcSize(Number(e.target.value))} disabled={!bc}>
+          <select
+            className="input"
+            value={bcSize}
+            onChange={(e) => setBcSize(Number(e.target.value))}
+            disabled={!bc}
+          >
             {BC_SIZES.map((s, i) => (
               <option key={s[2]} value={i}>
                 {s[2]}
@@ -181,7 +239,12 @@ export default function StepExport({ m }: { m: MatchProject }) {
           <div className="mt-3 grid grid-cols-2 gap-3">
             <div title={t.export.followHelp}>
               <label className="label">{t.export.follow}</label>
-              <select className="input" value={follow} onChange={(e) => setFollow(e.target.value as Follow)} disabled={!bc}>
+              <select
+                className="input"
+                value={follow}
+                onChange={(e) => setFollow(e.target.value as Follow)}
+                disabled={!bc}
+              >
                 <option value="balanced">{t.export.followBalanced}</option>
                 <option value="ball">{t.export.followBall}</option>
                 <option value="players">{t.export.followPlayers}</option>
@@ -189,16 +252,32 @@ export default function StepExport({ m }: { m: MatchProject }) {
             </div>
             <div title={t.export.speedHelp}>
               <label className="label">{t.export.speed}</label>
-              <select className="input" value={speed} onChange={(e) => setSpeed(e.target.value as Speed)} disabled={!bc}>
+              <select
+                className="input"
+                value={speed}
+                onChange={(e) => setSpeed(e.target.value as Speed)}
+                disabled={!bc}
+              >
                 <option value="calm">{t.export.speedCalm}</option>
                 <option value="normal">{t.export.speedNormal}</option>
                 <option value="fast">{t.export.speedFast}</option>
               </select>
             </div>
           </div>
-          {!aiOk && <p className="mt-3 text-sm text-red-400">{t.export.aiMissing}</p>}
-          {aiCpu && bc && <p className="mt-3 text-sm text-amber-400">{t.export.cpuWarning.replace("{eta}", cpuEta)}</p>}
-          <button className="btn mt-3" disabled={busy || !aiOk} onClick={() => go(30, "broadcast")} title={t.export.bcPreviewHelp}>
+          {!aiOk && (
+            <p className="mt-3 text-sm text-red-400">{t.export.aiMissing}</p>
+          )}
+          {aiCpu && bc && (
+            <p className="mt-3 text-sm text-amber-400">
+              {t.export.cpuWarning.replace("{eta}", cpuEta)}
+            </p>
+          )}
+          <button
+            className="btn mt-3"
+            disabled={busy || !aiOk}
+            onClick={() => go(30, "broadcast")}
+            title={t.export.bcPreviewHelp}
+          >
             {t.export.bcPreview}
           </button>
         </Section>
@@ -207,7 +286,11 @@ export default function StepExport({ m }: { m: MatchProject }) {
       <Section title={t.export.quality}>
         <div className="flex flex-wrap items-center gap-6">
           {(["draft", "standard", "high", "archive"] as const).map((q) => (
-            <label key={q} className="flex items-center gap-2 text-sm" title={t.export.qualityHelp[q]}>
+            <label
+              key={q}
+              className="flex items-center gap-2 text-sm"
+              title={t.export.qualityHelp[q]}
+            >
               <input
                 type="radio"
                 checked={quality === q}
@@ -219,99 +302,180 @@ export default function StepExport({ m }: { m: MatchProject }) {
               {t.export[q]}
             </label>
           ))}
-          <label className="ml-auto flex items-center gap-2 text-xs text-muted">
-            <input type="checkbox" checked={advanced} onChange={(e) => setAdvanced(e.target.checked)} />
-            {t.export.advanced}
-          </label>
-        </div>
-        {advanced && (
-          <div className="mt-3 flex items-center gap-3 text-sm">
-            <span className="text-muted">{t.export.smaller}</span>
-            <input
-              type="range"
-              min={20}
-              max={95}
-              value={qValue ?? Q_VALUE[quality]}
-              onChange={(e) => setQValue(Number(e.target.value))}
-              className="w-72"
-            />
-            <span className="text-muted">{t.export.better}</span>
-            <span className="tabular-nums">CQ {cq}</span>
-          </div>
-        )}
-        <div className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-4">
-          <div title={t.export.codecHelp}>
-            <label className="label">{t.export.codec}</label>
-            <select className="input" value={codec} onChange={(e) => setCodec(e.target.value)}>
-              {(codecs.length ? codecs : ([["hevc", "", true], ["h264", "", true]] as [string, string, boolean][])).map(([c, enc, hw]) => (
-                <option key={c} value={c}>
-                  {t.export.codecs[c as "hevc" | "h264" | "av1"]}
-                  {enc && !hw ? ` (${t.export.software})` : ""}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="label">{t.export.frameRate}</label>
-            <select className="input" value={fpsOut ?? ""} onChange={(e) => setFpsOut(e.target.value ? Number(e.target.value) : null)}>
-              <option value="">{t.export.fpsSource}</option>
-              <option value="30">30 fps</option>
-              <option value="25">25 fps</option>
-            </select>
-          </div>
-          <div>
-            <label className="label">{t.export.audio}</label>
-            <select className="input" value={audio ? "keep" : "mute"} onChange={(e) => setAudio(e.target.value === "keep")}>
-              <option value="keep">{t.export.audioKeep}</option>
-              <option value="mute">{t.export.audioMute}</option>
-            </select>
-          </div>
-          {clips && (
-            <div>
-              <label className="label">{t.export.clips}</label>
-              <select className="input" value={separate ? "sep" : "join"} onChange={(e) => setSeparate(e.target.value === "sep")}>
-                <option value="join">{t.export.clipsJoin}</option>
-                <option value="sep">{t.export.clipsSeparate}</option>
-              </select>
-            </div>
-          )}
+          <span className="ml-auto text-xs text-muted">
+            {t.export.qualityHelp[quality]}
+          </span>
         </div>
       </Section>
+
+      {/* Advanced options, folded away by default */}
+      <div className="card p-0">
+        <button
+          className="flex w-full items-center justify-between px-6 py-4 text-left"
+          onClick={() => setShowAdv((v) => !v)}
+        >
+          <span>
+            <span className="font-display text-base font-semibold">
+              {t.export.advancedTitle}
+            </span>
+            <span className="ml-3 text-xs text-muted">
+              {t.export.advancedSummary}
+            </span>
+          </span>
+          <span className="text-muted">{showAdv ? "▲" : "▼"}</span>
+        </button>
+        {showAdv && (
+          <div className="space-y-5 border-t border-line px-6 py-5">
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={advanced}
+                onChange={(e) => setAdvanced(e.target.checked)}
+              />
+              {t.export.advanced}
+            </label>
+            {advanced && (
+              <div className="mt-3 flex items-center gap-3 text-sm">
+                <span className="text-muted">{t.export.smaller}</span>
+                <input
+                  type="range"
+                  min={20}
+                  max={95}
+                  value={qValue ?? Q_VALUE[quality]}
+                  onChange={(e) => setQValue(Number(e.target.value))}
+                  className="w-72"
+                />
+                <span className="text-muted">{t.export.better}</span>
+                <span className="tabular-nums">CQ {cq}</span>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+              <div title={t.export.codecHelp}>
+                <label className="label">{t.export.codec}</label>
+                <select
+                  className="input"
+                  value={codec}
+                  onChange={(e) => setCodec(e.target.value)}
+                >
+                  {(codecs.length
+                    ? codecs
+                    : ([
+                        ["hevc", "", true],
+                        ["h264", "", true],
+                      ] as [string, string, boolean][])
+                  ).map(([c, enc, hw]) => (
+                    <option key={c} value={c}>
+                      {t.export.codecs[c as "hevc" | "h264" | "av1"]}
+                      {enc && !hw ? ` (${t.export.software})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="label">{t.export.frameRate}</label>
+                <select
+                  className="input"
+                  value={fpsOut ?? ""}
+                  onChange={(e) =>
+                    setFpsOut(e.target.value ? Number(e.target.value) : null)
+                  }
+                >
+                  <option value="">{t.export.fpsSource}</option>
+                  <option value="30">30 fps</option>
+                  <option value="25">25 fps</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">{t.export.audio}</label>
+                <select
+                  className="input"
+                  value={audio ? "keep" : "mute"}
+                  onChange={(e) => setAudio(e.target.value === "keep")}
+                >
+                  <option value="keep">{t.export.audioKeep}</option>
+                  <option value="mute">{t.export.audioMute}</option>
+                </select>
+              </div>
+              {clips && (
+                <div>
+                  <label className="label">{t.export.clips}</label>
+                  <select
+                    className="input"
+                    value={separate ? "sep" : "join"}
+                    onChange={(e) => setSeparate(e.target.value === "sep")}
+                  >
+                    <option value="join">{t.export.clipsJoin}</option>
+                    <option value="sep">{t.export.clipsSeparate}</option>
+                  </select>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       <ClockPanel m={m} clock={clock} onChange={setClock} />
 
       <Section
         title={t.export.estimate}
         right={
-          <button className="btn btn-sm" disabled={estimating || (!full && !bc)} onClick={estimate}>
-            {estimating && <Spinner />} {estimating ? t.export.estimating : t.export.estimateBtn}
+          <button
+            className="btn btn-sm"
+            disabled={estimating || (!full && !bc)}
+            onClick={estimate}
+          >
+            {estimating && <Spinner />}{" "}
+            {estimating ? t.export.estimating : t.export.estimateBtn}
           </button>
         }
       >
         <div className="text-sm text-muted">
-          {m.segments.length} part(s), {fmtTime(total)} of video. {t.export.savedTo} {settings?.output_dir}
+          {m.segments.length} part(s), {fmtTime(total)} of video.{" "}
+          {t.export.savedTo} {settings?.output_dir}
         </div>
         {est && (
           <div className="mt-2 space-y-1 text-sm">
             <div>
-              {t.export.predicted}: <b>{fmtBytes(est.bytes)}</b>, {t.export.about} <b>{fmtTime(est.secs)}</b>
-              {!est.measured && <span className="text-muted"> ({t.export.rough})</span>}
+              {t.export.predicted}: <b>{fmtBytes(est.bytes)}</b>,{" "}
+              {t.export.about} <b>{fmtTime(est.secs)}</b>
+              {!est.measured && (
+                <span className="text-muted"> ({t.export.rough})</span>
+              )}
             </div>
             <div className={tooBig ? "text-red-400" : "text-muted"}>
-              {t.export.diskNeeded.replace("{need}", fmtBytes(est.disk_needed)).replace("{free}", fmtBytes(est.free))}
+              {t.export.diskNeeded
+                .replace("{need}", fmtBytes(est.disk_needed))
+                .replace("{free}", fmtBytes(est.free))}
             </div>
-            {est.reprepare_bytes > 0 && <div className="text-amber-400">{t.export.reprepare.replace("{size}", fmtBytes(est.reprepare_bytes))}</div>}
+            {est.reprepare_bytes > 0 && (
+              <div className="text-amber-400">
+                {t.export.reprepare.replace(
+                  "{size}",
+                  fmtBytes(est.reprepare_bytes),
+                )}
+              </div>
+            )}
           </div>
         )}
-        {!settings?.keep_intermediates && <p className="mt-2 text-xs text-muted">{t.export.autoClean}</p>}
+        {!settings?.keep_intermediates && (
+          <p className="mt-2 text-xs text-muted">{t.export.autoClean}</p>
+        )}
       </Section>
 
       {error && <ErrorBox message={error} onClose={() => setError(null)} />}
       <div className="flex justify-end gap-2">
-        <button className="btn" disabled={busy || (!full && !bc)} onClick={() => go(60)}>
+        <button
+          className="btn"
+          disabled={busy || (!full && !bc)}
+          onClick={() => go(60)}
+        >
           {t.export.preview}
         </button>
-        <button className="btn btn-primary" disabled={busy || (!full && !bc) || tooBig} onClick={() => go(null)}>
+        <button
+          className="btn btn-primary"
+          disabled={busy || (!full && !bc) || tooBig}
+          onClick={() => go(null)}
+        >
           {busy && <Spinner />} {t.export.start}
         </button>
       </div>
@@ -327,12 +491,17 @@ export default function StepExport({ m }: { m: MatchProject }) {
               .slice()
               .reverse()
               .map((e) => (
-                <li key={e.path + e.finished} className="flex justify-between gap-4">
+                <li
+                  key={e.path + e.finished}
+                  className="flex justify-between gap-4"
+                >
                   <span className="truncate" title={e.path}>
                     {e.path.split(/[\\/]/).pop()}
                   </span>
                   <span className="shrink-0 text-muted">
-                    {e.width} x {e.height} · {e.size_bytes ? fmtBytes(e.size_bytes) : "-"} · {fmtTime(e.elapsed_secs)}
+                    {e.width} x {e.height} ·{" "}
+                    {e.size_bytes ? fmtBytes(e.size_bytes) : "-"} ·{" "}
+                    {fmtTime(e.elapsed_secs)}
                   </span>
                 </li>
               ))}

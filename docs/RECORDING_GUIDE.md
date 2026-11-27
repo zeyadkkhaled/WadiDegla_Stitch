@@ -5,8 +5,11 @@ make the difference.
 
 **Before the match**
 
-1. **Same settings on both phones**: 1080p 30 fps (or 4K 30 fps), the **1x main lens** (not 0.5x).
-   iPhone: Settings > Camera > Record Video.
+1. **Same settings on both phones**: 1080p 30 fps (or 4K 30 fps), and **both phones on the 1x main lens** (not
+   0.5x, not zoomed). iPhone: Settings > Camera > Record Video. The two phones may be different models: the app
+   identifies each one separately - from the video file when the phone wrote its model, otherwise by testing likely
+   lenses during calibration. Copying the original files (AirDrop / cable) keeps that information; re-exported or
+   compressed copies lose it.
 2. **HDR off**: Settings > Camera > Record Video > HDR Video. HDR works, but it must be converted (slower, colours
    can shift).
 3. **Free space and battery**: a 45-minute half at 1080p is about 6-8 GB per phone. Charge or plug in.
@@ -17,7 +20,9 @@ make the difference.
 5. Mount both phones **in landscape, the right way up**, steady, at the railing by the halfway line.
 6. The **left phone** films the left half, the **right phone** the right half. Both must see the **centre circle**:
    about a quarter of each picture should overlap.
-7. Tilt so the far touchline sits in the upper third and the near touchline is still in the picture.
+7. Tilt so the far touchline sits in the upper third and the **near touchline is still in the picture** from end to
+   end. If the railing hides the near touchline, the corners next to you can't be shown (nothing can fill in what
+   no camera saw) - mount the phones a bit higher or further back.
 
 **Recording**
 

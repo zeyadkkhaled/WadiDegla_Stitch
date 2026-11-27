@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import { applyTheme, theme } from "./theme";
-import clubLogo from "../assets/club-logo.svg";
+import { Home, Images, Info, Lightbulb, ListChecks, Plus, Settings as Cog } from "lucide-react";
+import { applyTheme, theme, type Design } from "./theme";
+import crest from "../assets/club-crest.png";
+import gazelle from "../assets/gazelle-gold-trim.png";
 import { t } from "./strings";
 import { useStore, type Route } from "./store";
 import { api, type CheckItem, type UpdateInfo } from "./api";
@@ -14,15 +16,16 @@ import HomePage from "./pages/HomePage";
 import TipsPage from "./pages/TipsPage";
 import UpdateDialog from "./components/UpdateDialog";
 
-function NavItem({ label, active, onClick, badge }: { label: string; active: boolean; onClick: () => void; badge?: number }) {
+function NavItem({ label, active, onClick, badge, icon }: { label: string; active: boolean; onClick: () => void; badge?: number; icon: React.ReactNode }) {
   return (
     <button
       onClick={onClick}
-      className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition ${
-        active ? "bg-panel2 text-ink" : "text-muted hover:bg-panel2/60 hover:text-ink"
+      className={`nav-item flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition ${
+        active ? "active bg-panel2 text-ink" : "text-muted hover:bg-panel2/60 hover:text-ink"
       }`}
     >
-      <span>{label}</span>
+      <span className="opacity-90">{icon}</span>
+      <span className="flex-1">{label}</span>
       {badge ? <span className="rounded-full bg-accent px-2 text-xs font-semibold text-accent-text">{badge}</span> : null}
     </button>
   );
@@ -38,9 +41,9 @@ export default function App() {
 
   // Theme + text direction (RTL-ready: Arabic would flip the layout).
   useEffect(() => {
-    applyTheme(settings?.theme === "light" ? "light" : "dark");
+    applyTheme(settings?.theme === "light" ? "light" : "dark", (settings?.design as Design) ?? "floodlight");
     document.documentElement.dir = settings?.language === "ar" ? "rtl" : "ltr";
-  }, [settings?.theme, settings?.language]);
+  }, [settings?.theme, settings?.language, settings?.design]);
 
   // First launch: show the recording tips once.
   useEffect(() => {
@@ -75,28 +78,29 @@ export default function App() {
 
   return (
     <div className="flex h-full">
-      <aside className="flex w-56 shrink-0 flex-col border-r border-line bg-panel p-3">
-        <div className="mb-6 flex items-center gap-2 px-2 pt-2">
-          <img src={clubLogo} alt="" className="h-9 w-9" />
+      <aside className="sidebar relative z-10 flex w-60 shrink-0 flex-col border-r border-line bg-bg2 p-4">
+        <div className="mb-8 flex items-center gap-3 px-1 pt-1">
+          <img src={crest} alt="Wadi Degla SC" className="h-11 w-auto drop-shadow" />
           <div className="leading-tight">
-            <div className="text-sm font-semibold">{theme.appName}</div>
+            <div className="font-display text-[15px] font-semibold">{theme.appName}</div>
             <div className="text-[11px] text-muted">{theme.club}</div>
           </div>
         </div>
-        <button className="btn btn-primary mb-4 w-full" onClick={() => go({ page: "new" })}>
-          + {t.nav.newMatch}
+        {/* Secondary here: each screen has its own single primary action. */}
+        <button className="btn sidebar-new mb-6 w-full py-2.5" onClick={() => go({ page: "new" })}>
+          <Plus size={16} strokeWidth={2.5} className="text-accent" /> {t.nav.newMatch}
         </button>
         <nav className="space-y-1">
-          <NavItem label={t.nav.home} active={is("home")} onClick={() => go({ page: "home" })} />
-          <NavItem label={t.nav.library} active={is("library") || is("match")} onClick={() => go({ page: "library" })} />
-          <NavItem label={t.nav.jobs} active={is("jobs")} onClick={() => go({ page: "jobs" })} badge={active} />
-          <NavItem label={t.nav.settings} active={is("settings")} onClick={() => go({ page: "settings" })} />
-          <NavItem label={t.nav.tips} active={is("tips")} onClick={() => go({ page: "tips" })} />
-          <NavItem label={t.nav.about} active={is("about")} onClick={() => go({ page: "about" })} />
+          <NavItem icon={<Home size={18} />} label={t.nav.home} active={is("home")} onClick={() => go({ page: "home" })} />
+          <NavItem icon={<Images size={18} />} label={t.nav.library} active={is("library") || is("match")} onClick={() => go({ page: "library" })} />
+          <NavItem icon={<ListChecks size={18} />} label={t.nav.jobs} active={is("jobs")} onClick={() => go({ page: "jobs" })} badge={active} />
+          <NavItem icon={<Lightbulb size={18} />} label={t.nav.tips} active={is("tips")} onClick={() => go({ page: "tips" })} />
+          <NavItem icon={<Cog size={18} />} label={t.nav.settings} active={is("settings")} onClick={() => go({ page: "settings" })} />
+          <NavItem icon={<Info size={18} />} label={t.nav.about} active={is("about")} onClick={() => go({ page: "about" })} />
         </nav>
-        <div className="mt-auto px-2 text-xs text-muted">{theme.tagline}</div>
+        <div className="mt-auto px-1 text-xs text-muted">{theme.tagline}</div>
       </aside>
-      <main className="flex-1 overflow-auto">
+      <main className="relative flex-1 overflow-auto">
         {problems.length > 0 && (
           <div className="border-b border-warn/40 bg-warn/10 px-6 py-3 text-sm">
             {problems.map((p) => (
@@ -110,7 +114,7 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="mx-auto max-w-6xl p-6">
+        <div className="relative z-[1] mx-auto max-w-[1400px] p-8">
           {route.page === "home" && <HomePage />}
           {route.page === "tips" && <TipsPage />}
           {route.page === "library" && <LibraryPage />}
@@ -123,9 +127,10 @@ export default function App() {
       </main>
       {update && <UpdateDialog info={update} onClose={() => setUpdate(null)} />}
       {splash && (
-        <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center gap-3 bg-bg" onClick={() => setSplash(false)}>
-          <img src={clubLogo} alt="" className="h-24 w-24" />
-          <div className="text-2xl font-semibold">{theme.appName}</div>
+        <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center gap-4 overflow-hidden bg-bg" onClick={() => setSplash(false)}>
+          <img src={gazelle} alt="" className="gazelle-watermark" />
+          <img src={crest} alt="Wadi Degla SC" className="h-32 w-auto drop-shadow-xl" />
+          <div className="font-display text-3xl font-semibold">{theme.appName}</div>
           <div className="text-sm text-muted">{theme.club}</div>
         </div>
       )}

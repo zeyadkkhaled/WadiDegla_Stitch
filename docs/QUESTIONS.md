@@ -27,10 +27,13 @@ Each item: the question, the default chosen so work could continue.
 
 ## Round 2 (v0.2)
 
-8. **Club logo.** `app/assets/club-logo.svg` is a placeholder shield ("WD" in club yellow). Please send the official
+8. **Club logo.** RESOLVED (v0.3): the official crest `app/assets/club-crest.png` is used in the sidebar, splash,
+   Home, About and as the app / installer icon; the placeholder `club-logo.svg` is no longer used. (Was:
+   `app/assets/club-logo.svg` is a placeholder shield ("WD" in club yellow). Please send the official
    Wadi Degla SC logo (SVG or a large PNG, square) - I did not download it. Replace the file and rebuild; it is used in
    the sidebar, Home, About and the splash screen.
-9. **Club yellow.** Sampled from the boards in the footage: `#E6E23C` (noted in `app/src/theme.ts`, also used by the
+9. **Club yellow.** RESOLVED (v0.3): `#FAD900` / `#100F08` from the crest (in `app/src/theme.ts`). (Was: sampled from
+   the boards in the footage: `#E6E23C` (noted in `app/src/theme.ts`, also used by the
    match clock). If the club has an official colour code, put it there.
 10. **Order of parts 6-8.** I finished Parts 7 (recording tips, footage checks) and 8 (look and usability) before
     tagging v0.2.0 (Part 6), so the installed v0.1.1 gets one update with everything instead of two.
@@ -40,3 +43,15 @@ Each item: the question, the default chosen so work could continue.
 12. **Default folders.** New installs put videos and working files on the drive with the most free space. Your
     existing settings are not changed: if your library is on C:, move it in Settings (Library folder) to D:.
 13. **Frame rate 25 / 30.** Changing the frame rate uses one extra GPU encode pass after the render (same quality).
+
+## Round 3 (v0.3)
+
+14. **Mascot file name.** The brief said `app/assets/gazelle-gold.png`; the file in the folder is
+    `app/assets/GoldenGazelle.png` (already transparent). It is used as is (untouched); a trimmed copy
+    `gazelle-gold-trim.png` drives the watermark / loader.
+15. **Four free frame edges.** With a fixed 32:9 output, setting left, right, top and bottom independently would
+    stretch the picture. Left / right are independent (they set the zoom per end); top / bottom move the frame up
+    or down. Default kept; tell me if you'd rather have free edges with bars added.
+16. **Lens of the full-match left camera.** Its file was re-encoded with HandBrake (no metadata); Galaxy S23 Ultra and
+    iPhone 11 main lenses fit equally well (49 %). If you know which phone filmed the left side, pick it once with
+    "Change" in Venue setup.

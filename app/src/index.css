@@ -1,9 +1,16 @@
 @import "tailwindcss";
+/* Fonts are bundled with the app (no network): Inter for text, Outfit for headings. */
+@import "@fontsource-variable/inter";
+@import "@fontsource/outfit/500.css";
+@import "@fontsource/outfit/600.css";
+@import "@fontsource/outfit/700.css";
 
 @theme {
   --color-accent: var(--accent);
   --color-accent-text: var(--accent-text);
+  --color-accent-ink: var(--accent-ink);
   --color-bg: var(--bg);
+  --color-bg2: var(--bg2);
   --color-panel: var(--panel);
   --color-panel2: var(--panel2);
   --color-line: var(--border);
@@ -11,7 +18,9 @@
   --color-muted: var(--muted);
   --color-danger: var(--danger);
   --color-warn: var(--warn);
-  --font-sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --color-success: var(--success);
+  --font-sans: "Inter Variable", "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  --font-display: "Outfit", "Inter Variable", "Segoe UI", system-ui, sans-serif;
 }
 
 html,
@@ -22,7 +31,17 @@ body,
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01", "tnum" 0;
+  -webkit-font-smoothing: antialiased;
   user-select: none;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
 }
 
 input,
@@ -40,34 +59,49 @@ textarea {
   border-radius: 6px;
 }
 
+/* Quick, consistent transitions (150-250 ms). */
+.btn,
+.card,
+.nav-item,
+.input {
+  transition-duration: 180ms;
+}
+
 @layer components {
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-line bg-panel2 px-4 py-2 text-sm font-medium text-ink transition hover:brightness-125 disabled:cursor-not-allowed disabled:opacity-40;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-panel2 px-4 py-2 text-sm font-medium text-ink transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40;
   }
   .btn-primary {
-    @apply border-transparent bg-accent text-accent-text hover:brightness-110;
+    @apply border-transparent bg-accent text-accent-text shadow-sm hover:brightness-105;
+  }
+  .btn-ghost {
+    @apply border-transparent bg-transparent text-muted hover:bg-panel2 hover:text-ink;
   }
   .btn-danger {
     @apply border-transparent bg-danger text-white;
   }
   .btn-sm {
-    @apply px-2.5 py-1 text-xs;
+    @apply rounded-lg px-2.5 py-1 text-xs;
   }
   .card {
-    @apply rounded-xl border border-line bg-panel p-5;
+    @apply rounded-2xl border border-line bg-panel p-6;
+    box-shadow: var(--shadow);
   }
   .input {
-    @apply w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm text-ink outline-none focus:border-accent;
+    @apply w-full rounded-xl border border-line bg-bg px-3 py-2 text-sm text-ink outline-none transition focus:border-accent;
   }
   .label {
-    @apply mb-1 block text-xs font-medium uppercase tracking-wide text-muted;
+    @apply mb-1 block text-[11px] font-semibold uppercase tracking-wider text-muted;
   }
   .chip {
-    @apply inline-flex items-center rounded-full border border-line px-2 py-0.5 text-xs text-muted;
+    @apply inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-xs text-muted;
+  }
+  .chip-accent {
+    @apply border-transparent bg-accent/15 text-accent-ink;
   }
 }
 
-/* Light theme: club yellow is too pale for text on white. */
+/* Yellow is never text on light backgrounds. */
 [data-theme="light"] .text-accent {
   color: var(--accent-ink);
 }
@@ -75,9 +109,144 @@ textarea {
 .btn-xs {
   padding: 0.15rem 0.5rem;
   font-size: 0.72rem;
-  border-radius: 0.4rem;
+  border-radius: 0.5rem;
 }
 .btn-active {
   border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* ------------------------------------------------------------ designs */
+
+/* A - Floodlight: charcoal with a soft floodlight glow, glassy cards. */
+[data-design="floodlight"] body {
+  background:
+    radial-gradient(1200px 600px at 85% -10%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 60%),
+    var(--bg);
+}
+[data-design="floodlight"] .card {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 92%, white 8%), var(--panel));
+}
+[data-theme="light"][data-design="floodlight"] .card {
+  background: var(--panel);
+}
+[data-design="floodlight"] .sidebar {
+  background: color-mix(in srgb, var(--bg2) 80%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+/* B - Matchday: flat near-black, bold yellow sidebar, sharp cards with a yellow top rule. */
+[data-design="matchday"] body {
+  background: var(--bg);
+}
+[data-design="matchday"] .sidebar {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+[data-design="matchday"] .sidebar .nav-item {
+  color: color-mix(in srgb, var(--accent-text) 70%, transparent);
+}
+[data-design="matchday"] .sidebar .nav-item.active,
+[data-design="matchday"] .sidebar .nav-item:hover {
+  background: color-mix(in srgb, var(--accent-text) 12%, transparent);
+  color: var(--accent-text);
+}
+[data-design="matchday"] .sidebar .sidebar-new {
+  background: var(--accent-text);
   color: var(--accent);
+  border-color: transparent;
+}
+[data-design="pitchside"] .sidebar .sidebar-new {
+  background: #1c1b15;
+  color: #f7f6f1;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+[data-design="matchday"] .sidebar .text-muted {
+  color: color-mix(in srgb, var(--accent-text) 65%, transparent);
+}
+[data-design="matchday"] .card {
+  border-radius: 12px;
+  border-top: 3px solid var(--accent);
+  box-shadow: none;
+}
+[data-design="matchday"] h1 {
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+/* C - Pitchside: light, airy, black sidebar, white cards. */
+[data-design="pitchside"] body {
+  background: linear-gradient(180deg, var(--bg2), var(--bg));
+}
+[data-design="pitchside"] .sidebar {
+  background: #100f08;
+  color: #f7f6f1;
+}
+[data-design="pitchside"] .sidebar .nav-item {
+  color: #b7b3a6;
+}
+[data-design="pitchside"] .sidebar .nav-item.active,
+[data-design="pitchside"] .sidebar .nav-item:hover {
+  background: rgba(250, 217, 0, 0.12);
+  color: #fad900;
+}
+[data-design="pitchside"] .sidebar .text-muted {
+  color: #8c887c;
+}
+[data-design="pitchside"] .card {
+  border-radius: 14px;
+}
+
+/* ------------------------------------------------------------ gazelle */
+
+/* Large, very faint watermark (Home, splash). Never behind busy content. */
+.gazelle-watermark {
+  position: fixed;
+  right: -60px;
+  bottom: -40px;
+  width: 560px;
+  opacity: 0.06;
+  pointer-events: none;
+  z-index: 0;
+}
+[data-theme="light"] .gazelle-watermark {
+  opacity: 0.045;
+}
+
+/* Gentle processing animation: a slow shimmer + breathing pulse. */
+@keyframes gazelle-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.03);
+  }
+}
+@keyframes gazelle-shimmer {
+  from {
+    background-position: -120% 0;
+  }
+  to {
+    background-position: 220% 0;
+  }
+}
+.gazelle-busy {
+  animation: gazelle-pulse 1.8s ease-in-out infinite;
+}
+.shimmer {
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--accent) 22%, transparent) 50%, transparent 100%) no-repeat;
+  background-size: 50% 100%;
+  animation: gazelle-shimmer 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gazelle-busy,
+  .shimmer {
+    animation: none;
+  }
 }

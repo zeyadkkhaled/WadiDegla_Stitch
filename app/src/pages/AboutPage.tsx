@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type AppInfo } from "../api";
 import { theme } from "../theme";
-import clubLogo from "../../assets/club-logo.svg";
+import crest from "../../assets/club-crest.png";
+import gazelle from "../../assets/gazelle-gold-trim.png";
 import { Section } from "../components/ui";
 
 const NOTICES = [
@@ -22,6 +23,9 @@ const NOTICES = [
   { name: "ONNX Runtime / DirectML", license: "MIT", url: "https://onnxruntime.ai", note: "Runs the AI model for the broadcast view." },
   { name: "YOLO26 model (via reco)", license: "AGPL-3.0", url: "https://github.com/ultralytics/ultralytics", note: "Player and ball detection." },
   { name: "Tauri, React, Tailwind CSS", license: "MIT / Apache-2.0", url: "https://tauri.app", note: "Desktop shell and user interface." },
+  { name: "Inter and Outfit fonts", license: "OFL-1.1", url: "https://fontsource.org", note: "Typefaces, bundled with the app." },
+  { name: "Lucide icons", license: "ISC", url: "https://lucide.dev", note: "Icons." },
+  { name: "DejaVu Sans", license: "DejaVu / Bitstream Vera", url: "https://dejavu-fonts.github.io", note: "Font of the match clock." },
 ];
 
 export default function AboutPage() {
@@ -32,11 +36,12 @@ export default function AboutPage() {
   return (
     <div className="space-y-5">
       <div className="flex items-center gap-4">
-        <img src={clubLogo} alt="" className="h-14 w-14" />
+        <img src={crest} alt="Wadi Degla SC" className="h-20 w-auto drop-shadow-lg" />
         <div>
           <h1 className="text-2xl font-semibold">{theme.appName}</h1>
           <div className="text-sm">{theme.club}</div>
-          <div className="text-sm text-muted">
+          <div className="flex items-center gap-2 text-sm text-muted">
+            <img src={gazelle} alt="" className="h-6" />
             Version {info?.version} · engine {info?.engine_version} · {info?.lens_profiles} lens profiles
           </div>
         </div>

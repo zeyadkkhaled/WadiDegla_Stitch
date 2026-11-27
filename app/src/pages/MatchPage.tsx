@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { api, errText, type MatchProject } from "../api";
 import { t } from "../strings";
 import { useStore } from "../store";
-import { ErrorBox, ProgressBar, Spinner } from "../components/ui";
+import { AudioLines, Check, Download, Film, MapPin, Scissors } from "lucide-react";
+import { ErrorBox, GazelleLoader, ProgressBar, Spinner } from "../components/ui";
 import StepVideos from "../steps/StepVideos";
 import StepSync from "../steps/StepSync";
 import StepVenue from "../steps/StepVenue";
@@ -56,28 +57,41 @@ export default function MatchPage({ id, initialStep }: { id: string; initialStep
         </div>
       </div>
 
-      <div className="flex gap-2">
-        {t.steps.map((s, i) => (
-          <button
-            key={s}
-            disabled={!ready[i]}
-            onClick={() => setStep(i)}
-            className={`flex-1 rounded-lg border px-3 py-2 text-left text-sm transition disabled:opacity-40 ${
-              step === i ? "border-accent bg-accent/10 text-ink" : "border-line bg-panel text-muted hover:text-ink"
-            }`}
-          >
-            <span className="mr-2 inline-flex h-5 w-5 items-center justify-center rounded-full bg-panel2 text-xs">{i + 1}</span>
-            {s}
-          </button>
-        ))}
+      <div className="flex items-center gap-1">
+        {t.steps.map((s, i) => {
+          const Icon = [Film, AudioLines, MapPin, Scissors, Download][i];
+          const doneStep = i < step && ready[i];
+          return (
+            <div key={s} className="flex flex-1 items-center gap-1">
+              <button
+                disabled={!ready[i]}
+                onClick={() => setStep(i)}
+                className={`flex flex-1 items-center gap-3 rounded-xl border px-3 py-2.5 text-left text-sm font-medium transition disabled:opacity-40 ${
+                  step === i ? "border-accent bg-accent/10 text-ink" : "border-line bg-panel text-muted hover:text-ink"
+                }`}
+              >
+                <span
+                  className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+                    step === i ? "bg-accent text-accent-text" : doneStep ? "bg-success/20 text-success" : "bg-panel2"
+                  }`}
+                >
+                  {doneStep ? <Check size={16} /> : <Icon size={16} />}
+                </span>
+                <span className="truncate">
+                  <span className="block text-[10px] uppercase tracking-wider text-muted">{t.match.step.replace("{n}", String(i + 1))}</span>
+                  {s}
+                </span>
+              </button>
+              {i < t.steps.length - 1 && <span className="hidden h-px w-3 bg-line xl:block" />}
+            </div>
+          );
+        })}
       </div>
 
       {running && (
         <div className="card">
           <div className="mb-2 flex items-center justify-between text-sm">
-            <span>
-              <Spinner /> <span className="ml-2">{running.title}</span>
-            </span>
+            <GazelleLoader label={running.title} size={28} />
             <span className="text-muted">{running.stage}</span>
           </div>
           <ProgressBar value={running.progress} />

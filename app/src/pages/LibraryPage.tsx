@@ -3,7 +3,8 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, errText, fmtBytes, fmtTime, type MatchProject } from "../api";
 import { t } from "../strings";
 import { useStore } from "../store";
-import { ErrorBox } from "../components/ui";
+import { EmptyState, ErrorBox } from "../components/ui";
+import { matchStatus } from "./HomePage";
 
 export default function LibraryPage() {
   const { go, jobsVersion } = useStore();
@@ -31,28 +32,32 @@ export default function LibraryPage() {
   return (
     <div className="space-y-5">
       <div className="flex items-baseline justify-between">
-        <h1 className="text-2xl font-semibold">{t.library.title}</h1>
+        <h1 className="text-3xl font-semibold">{t.library.title}</h1>
         {totalWork > 0 && <span className="text-sm text-muted">{t.library.workTotal.replace("{size}", fmtBytes(totalWork))}</span>}
       </div>
       {error && <ErrorBox message={error} onClose={() => setError(null)} />}
       {matches && matches.length === 0 && (
-        <div className="card text-center text-muted">
-          <p className="mb-4">{t.library.empty}</p>
-          <button className="btn btn-primary" onClick={() => go({ page: "new" })}>
-            + {t.nav.newMatch}
-          </button>
-        </div>
+        <EmptyState
+          title={t.home.emptyTitle}
+          text={t.library.empty}
+          action={
+            <button className="btn btn-primary" onClick={() => go({ page: "new" })}>
+              + {t.nav.newMatch}
+            </button>
+          }
+        />
       )}
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 gap-5 xl:grid-cols-3">
         {matches?.map((m) => {
           const len = m.segments.reduce((a, s) => a + (s.end - s.start), 0);
           return (
             <div key={m.id} className="card flex flex-col p-0">
-              <button className="aspect-[32/9] w-full overflow-hidden rounded-t-xl bg-black" onClick={() => go({ page: "match", id: m.id })}>
+              <button className="relative aspect-[32/9] w-full overflow-hidden rounded-t-2xl bg-black" onClick={() => go({ page: "match", id: m.id })}>
                 {m.thumbnail ? <img src={convertFileSrc(m.thumbnail)} className="h-full w-full object-cover" /> : null}
+                <span className="chip absolute right-2 top-2 border-transparent bg-black/60 text-white backdrop-blur">{matchStatus(m).label}</span>
               </button>
               <div className="flex flex-1 flex-col p-4">
-                <div className="font-semibold">{m.name}</div>
+                <div className="font-display text-base font-semibold">{m.name}</div>
                 <div className="text-xs text-muted">
                   {m.date}
                   {len ? ` · ${fmtTime(len)}` : ""} · {m.exports.length} export(s)

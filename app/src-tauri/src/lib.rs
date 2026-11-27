@@ -470,6 +470,9 @@ struct PreviewReq {
     /// Draw the field outline over the picture.
     #[serde(default)]
     outline: bool,
+    /// Output aspect for an explicit pose (default 32:9).
+    #[serde(default)]
+    aspect: Option<f32>,
     /// Draw this match clock / score bug (Export preview).
     #[serde(default)]
     clock: Option<panorama_core::clock::ClockOptions>,
@@ -527,7 +530,11 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
         // Manual framing preview at the full-pitch aspect.
         p.color = color;
         p.seam = seam;
-        (p, (w, ((w as f32 * 1080.0 / 3840.0).round() as u32).max(2) & !1))
+        p.fill = true;
+        p.fill_style = venue.fill_style.engine();
+        p.fill_color = venue.fill_color;
+        let a = req.aspect.unwrap_or(3840.0 / 1080.0).clamp(0.5, 8.0);
+        (p, (w, ((w as f32 / a).round() as u32).max(2) & !1))
     } else if req.view == "full" {
         let v = tauri::async_runtime::spawn_blocking({
             let mut v2 = venue.clone();
@@ -545,6 +552,9 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
         let mut p = Pose::from_view(&v);
         p.color = color;
         p.seam = seam;
+        p.fill = true;
+        p.fill_style = venue.fill_style.engine();
+        p.fill_color = venue.fill_color;
         (p, (w, h))
     } else {
         (
@@ -557,6 +567,8 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
                 color,
                 frame: None,
                 seam: 0.0,
+                fill_style: 0,
+                fill_color: None,
             },
             (w, (w * 9 / 16) & !1),
         )
@@ -846,6 +858,8 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 adjust: Default::default(),
                 seam_offset: 0.0,
                 blend: None,
+                fill_style: Default::default(),
+                fill_color: None,
             };
             if let Some(old) = req.venue_id.as_ref().and_then(|id| lib.load_venue(id).ok()) {
                 venue.projection = old.projection;
@@ -853,6 +867,8 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 venue.adjust = old.adjust;
                 venue.seam_offset = old.seam_offset;
                 venue.blend = old.blend;
+                venue.fill_style = old.fill_style;
+                venue.fill_color = old.fill_color;
             }
             for (i, (w, h)) in [(3840u32, 1080u32), (1920, 1080)].into_iter().enumerate() {
                 venue.resolve_view(w, h)?;
@@ -916,6 +932,80 @@ struct FramingReq {
     cylindrical: bool,
     manual: Option<(f32, f32, f32)>,
     confirmed: bool,
+    /// "auto" | "flat" | "curved" | "panini" (missing = unchanged).
+    #[serde(default)]
+    projection: Option<String>,
+    #[serde(default)]
+    panini: Option<f32>,
+    /// Manual frame with independent edges (lens shift).
+    #[serde(default)]
+    manual_frame: Option<panorama_core::frame::Frame>,
+    #[serde(default)]
+    adjust: Option<[panorama_core::frame::CameraAdjust; 2]>,
+    #[serde(default)]
+    seam_offset: Option<f32>,
+    /// Some(None) clears the override.
+    #[serde(default)]
+    blend: Option<Option<f32>>,
+    /// Back to the automatic framing (Fit pitch, auto projection, no adjustments).
+    #[serde(default)]
+    reset: bool,
+    #[serde(default)]
+    fill_style: Option<panorama_core::frame::FillStyle>,
+    #[serde(default)]
+    fill_color: Option<[f32; 3]>,
+}
+
+#[derive(Serialize)]
+struct FramingGeometry {
+    /// Projection centre (radians, reco yaw).
+    centre_yaw: f32,
+    /// Outline per camera as [lon, lat] degrees relative to the centre.
+    outline: [Vec<[f32; 2]>; 2],
+    /// Cameras whose outline runs into the picture edge ("left" / "right").
+    corner_warnings: Vec<String>,
+    /// Share of the outline outside the current 3840x1080 frame (0-1).
+    outline_outside: f32,
+}
+
+/// Geometry for the framing overview (outline, centre, warnings).
+#[tauri::command]
+async fn framing_geometry(state: State<'_, AppState>, venue_id: String) -> CmdResult<FramingGeometry> {
+    let lib = state.library().map_err(err)?;
+    let mut v = lib.load_venue(&venue_id).map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let cal = v.effective_calibration().ok_or("The venue is not calibrated yet.")?;
+        let centre = panorama_core::frame::centre_yaw(&cal);
+        let roi = v.field_roi.clone().unwrap_or(FieldRoi { left: Vec::new(), right: Vec::new() });
+        let view = v.resolve_view(3840, 1080).map_err(err)?;
+        let outside = match (&view.frame, roi.left.len() >= 3 && roi.right.len() >= 3) {
+            (Some(f), true) => panorama_core::frame::outline_outside(&cal, &roi, f),
+            _ => 0.0,
+        };
+        Ok(FramingGeometry {
+            centre_yaw: centre,
+            outline: panorama_core::frame::outline_lonlat(&cal, &roi, centre),
+            corner_warnings: panorama_core::frame::corner_warnings(&roi),
+            outline_outside: outside,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Fit-pitch frame for each projection, scored (for the comparison strip).
+#[tauri::command]
+async fn projection_options(state: State<'_, AppState>, venue_id: String) -> CmdResult<Vec<panorama_core::frame::ProjectionOption>> {
+    let lib = state.library().map_err(err)?;
+    let v = lib.load_venue(&venue_id).map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let cal = v.effective_calibration().ok_or("The venue is not calibrated yet.")?;
+        let roi = v.field_roi.clone().filter(|r| r.left.len() >= 3 && r.right.len() >= 3).ok_or("Draw or find the field outline first.")?;
+        let (iw, ih) = v.video_size.unwrap_or((cal.left.width, cal.left.height));
+        view::projection_options(&cal, iw, ih, 3840.0 / 1080.0, &roi, v.panini).map_err(err)
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Change how the full-pitch view is framed; recomputes the default view.
@@ -927,6 +1017,46 @@ async fn set_venue_framing(state: State<'_, AppState>, req: FramingReq) -> CmdRe
     v.cylindrical = req.cylindrical;
     if req.manual.is_some() {
         v.manual = req.manual;
+    }
+    if let Some(p) = req.projection.as_deref() {
+        use panorama_core::frame::Projection;
+        v.projection = match p {
+            "flat" => Some(Projection::Flat),
+            "curved" => Some(Projection::Curved),
+            "panini" => Some(Projection::Panini),
+            _ => None,
+        };
+    }
+    if let Some(d) = req.panini {
+        v.panini = d.clamp(0.0, 1.5);
+    }
+    if req.manual_frame.is_some() {
+        v.manual_frame = req.manual_frame;
+    }
+    if let Some(a) = req.adjust {
+        v.adjust = a;
+    }
+    if let Some(s) = req.seam_offset {
+        v.seam_offset = s.clamp(0.0, 0.45);
+    }
+    if let Some(b) = req.blend {
+        v.blend = b.map(|x| x.clamp(0.01, 0.5));
+    }
+    if let Some(s) = req.fill_style {
+        v.fill_style = s;
+    }
+    if req.fill_color.is_some() {
+        v.fill_color = req.fill_color;
+    }
+    if req.reset {
+        v.framing = view::Framing::FitPitch;
+        v.projection = None;
+        v.panini = 1.0;
+        v.manual_frame = None;
+        v.manual = None;
+        v.adjust = Default::default();
+        v.seam_offset = 0.0;
+        v.blend = None;
     }
     v.framing_confirmed = req.confirmed;
     v.full_pitch_views.clear();
@@ -983,6 +1113,7 @@ async fn timeline_thumbnails(state: State<'_, AppState>, id: String, count: u32)
                 pose: None,
                 outline: false,
                 clock: None,
+                aspect: None,
             },
         )
         .await?;
@@ -1849,6 +1980,8 @@ pub fn run() {
             start_export,
             ai_status,
             camera_ids,
+            framing_geometry,
+            projection_options,
             pitch_edges,
             save_clock,
             estimate_export,

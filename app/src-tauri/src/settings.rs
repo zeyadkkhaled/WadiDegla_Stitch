@@ -38,6 +38,8 @@ pub struct Settings {
     pub tips_seen: bool,
     /// "dark" | "light".
     pub theme: String,
+    /// Visual direction: "floodlight" (default) | "matchday" | "pitchside".
+    pub design: String,
 }
 
 impl Default for Settings {
@@ -69,6 +71,7 @@ impl Default for Settings {
             keep_intermediates: false,
             tips_seen: false,
             theme: "dark".into(),
+            design: "floodlight".into(),
         }
     }
 }

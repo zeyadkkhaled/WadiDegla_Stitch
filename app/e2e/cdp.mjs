@@ -2,7 +2,7 @@
 // Start the app with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222
 // then:  node app/e2e/cdp.mjs <command> [args]
 //   eval "<js expression>"         evaluate in the page (awaits promises), print JSON
-//   shot <file.png>                screenshot of the window
+//   shot <file.png> [w h]          screenshot of the window (optionally at an emulated size)
 //   click "<button text>"          click the first visible button containing the text
 //   invoke <cmd> '<json args>'     call a Tauri command, print JSON result
 //   size <w> <h>                   emulate a window size (0 0 resets)
@@ -51,6 +51,14 @@ try {
   if (cmd === "eval") {
     console.log(JSON.stringify(await evaluate(c, a1), null, 2));
   } else if (cmd === "shot") {
+    // shot <file> [w h]: optional emulated window size (CSS px) for this capture
+    // (emulation only lasts as long as the DevTools session, so it is set here).
+    const w = Number(a2 || 0);
+    const h = Number(process.argv[5] || 0);
+    if (w > 0 && h > 0) {
+      await c.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+      await new Promise((r) => setTimeout(r, 1200));
+    }
     const r = await c.send("Page.captureScreenshot", { format: "png" });
     writeFileSync(a1, Buffer.from(r.data, "base64"));
     console.log("saved", a1);
