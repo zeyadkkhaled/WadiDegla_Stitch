@@ -4,6 +4,7 @@ import {
   errText,
   NO_ADJUST,
   type CameraAdjust,
+  type FillStyle,
   type Framing,
   type FramingGeometry,
   type Pose,
@@ -248,7 +249,7 @@ export default function FramingPanel({ matchId, venue, onChange, start }: { matc
               key={k}
               disabled={busy}
               className={`btn btn-sm ${venue.framing === k ? "btn-primary" : ""}`}
-              onClick={() => (k === "manual" ? saveManual(edit ?? baseFrame) : apply({ framing: k }))}
+              onClick={() => (k === "manual" ? saveManual(edit ?? baseFrame ?? opts?.[0]?.frame ?? null) : apply({ framing: k }))}
             >
               {label}
             </button>
@@ -360,6 +361,25 @@ export default function FramingPanel({ matchId, venue, onChange, start }: { matc
         </div>
       )}
 
+      {/* Fill style */}
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" title={s.fillTip}>
+        <span className="label mb-0">{s.fill}</span>
+        {(["smart", "blur", "solid", "crop"] as FillStyle[]).map((k) => (
+          <button key={k} disabled={busy} className={`btn btn-sm ${(venue.fill_style ?? "smart") === k ? "btn-primary" : ""}`} onClick={() => apply({ fill_style: k })}>
+            {s.fillStyles[k]}
+          </button>
+        ))}
+        {(venue.fill_style ?? "smart") === "solid" && (
+          <input
+            type="color"
+            className="h-7 w-10 cursor-pointer rounded border border-line bg-transparent"
+            defaultValue={toHex(venue.fill_color ?? [16 / 255, 15 / 255, 8 / 255])}
+            onBlur={(e) => apply({ fill_color: fromHex(e.target.value) })}
+          />
+        )}
+        <span className="text-xs text-muted">{s.fillHelp[venue.fill_style ?? "smart"]}</span>
+      </div>
+
       {/* Warnings */}
       {cornerText.map((c) => (
         <div key={c} className="mb-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
@@ -410,7 +430,7 @@ export default function FramingPanel({ matchId, venue, onChange, start }: { matc
         <span className="font-medium">{s.question}</span>
         {venue.framing_confirmed && <span className="chip">{s.confirmed}</span>}
         <span className="ml-auto flex gap-2">
-          <button className="btn btn-sm" disabled={busy || isManual} onClick={() => saveManual(edit ?? baseFrame)}>
+          <button className="btn btn-sm" disabled={busy || isManual} onClick={() => saveManual(edit ?? baseFrame ?? opts?.[0]?.frame ?? null)}>
             {s.no}
           </button>
           <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => apply({}, true)}>
@@ -420,4 +440,13 @@ export default function FramingPanel({ matchId, venue, onChange, start }: { matc
       </div>
     </Section>
   );
+}
+
+function toHex(c: [number, number, number]) {
+  return "#" + c.map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
+}
+
+function fromHex(h: string): [number, number, number] {
+  const n = parseInt(h.slice(1), 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
 }

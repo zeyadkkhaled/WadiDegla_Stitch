@@ -113,6 +113,11 @@ impl Renderer {
         self.inner.pipeline_mut().set_seam_offset(o);
     }
 
+    /// Fill style (0 smart, 1 blur, 2 solid colour).
+    pub fn set_fill_style(&mut self, style: u8, color: [f32; 3]) {
+        self.inner.pipeline_mut().set_fill_style(style, color);
+    }
+
     /// Render a full-pitch view (applies its projection / window / fill).
     pub fn render_view(&mut self, left: &YuvFrame, right: &YuvFrame, v: &FullPitchView) -> Result<Vec<u8>> {
         apply_view(self.inner.pipeline_mut(), v);
@@ -273,6 +278,16 @@ pub struct FullPitchView {
     /// Hash of the venue settings this view was computed for (cache check).
     #[serde(default)]
     pub sig: u64,
+    /// Fill style for areas no camera saw (0 smart, 1 blur, 2 solid).
+    #[serde(default)]
+    pub fill_style: u8,
+    /// Solid fill colour (sRGB 0..1).
+    #[serde(default = "brand_black")]
+    pub fill_color: [f32; 3],
+}
+
+fn brand_black() -> [f32; 3] {
+    crate::frame::BRAND_BLACK
 }
 
 impl FullPitchView {
@@ -293,6 +308,7 @@ pub const WINDOW_CLAMP_FOV: f32 = 20.0;
 /// Configure a reco pipeline for a full-pitch view.
 pub fn apply_view(p: &mut reco_core::render::pipeline::StitchPipeline, v: &FullPitchView) {
     p.set_edge_fill(v.fill);
+    p.set_fill_style(v.fill_style, v.fill_color);
     match &v.frame {
         Some(f) => {
             p.set_projection(f.projection.engine_kind(), f.panini);
@@ -322,6 +338,8 @@ pub fn view_from_frame(f: crate::frame::Frame, aspect: f32, framing: Framing) ->
         cylindrical: f.projection == crate::frame::Projection::Curved,
         frame: Some(f),
         sig: 0,
+        fill_style: 0,
+        fill_color: crate::frame::BRAND_BLACK,
     }
 }
 
@@ -526,6 +544,8 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
     Ok(FullPitchView {
         frame: None,
         sig: 0,
+        fill_style: 0,
+        fill_color: crate::frame::BRAND_BLACK,
         yaw,
         pitch,
         fov,

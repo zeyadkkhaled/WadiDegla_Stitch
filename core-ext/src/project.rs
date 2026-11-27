@@ -72,6 +72,12 @@ pub struct Venue {
     /// Seam blend width override (fraction of the picture width).
     #[serde(default)]
     pub blend: Option<f32>,
+    /// How areas no camera saw are filled.
+    #[serde(default)]
+    pub fill_style: crate::frame::FillStyle,
+    /// Colour for the solid fill style (sRGB 0..1).
+    #[serde(default)]
+    pub fill_color: Option<[f32; 3]>,
 }
 
 fn default_panini() -> f32 {
@@ -111,6 +117,10 @@ impl Venue {
         }
         let mut v = self.compute_view(w, h)?;
         v.sig = sig;
+        // Never black: areas no camera saw are filled in every mode.
+        v.fill = true;
+        v.fill_style = self.fill_style.engine();
+        v.fill_color = self.fill_color.unwrap_or(crate::frame::BRAND_BLACK);
         self.set_view(w, h, v);
         Ok(v)
     }
@@ -128,7 +138,9 @@ impl Venue {
             self.manual_frame,
             &self.field_roi,
             self.adjust.map(|a| a.roll_deg),
-            3u8, // bump to invalidate caches when the solver changes
+            self.fill_style,
+            self.fill_color,
+            4u8, // bump to invalidate caches when the solver changes
         ))
         .unwrap_or_default();
         s.hash(&mut h);
@@ -155,8 +167,9 @@ impl Venue {
                 return Ok(crate::view::view_from_frame(fr, aspect, crate::view::Framing::Manual));
             }
             (crate::view::Framing::FitPitch, Some(roi), _) if roi.left.len() >= 3 && roi.right.len() >= 3 => {
+                let margin = if self.fill_style == crate::frame::FillStyle::Crop { 0.004 } else { 0.025 };
                 let fr = match self.projection {
-                    Some(p) => crate::frame::fit_frame(&cal, roi, p, self.panini, aspect, 0.025),
+                    Some(p) => crate::frame::fit_frame(&cal, roi, p, self.panini, aspect, margin),
                     None => crate::view::projection_options(&cal, iw, ih, aspect, roi, self.panini).map(|o| o[0].frame),
                 };
                 match fr {
@@ -188,6 +201,8 @@ impl Venue {
                     cylindrical: self.cylindrical,
                     frame: None,
                     sig: 0,
+                    fill_style: 0,
+                    fill_color: crate::frame::BRAND_BLACK,
                 };
                 // Never black: areas no camera saw are always filled.
                 v.fill = true;

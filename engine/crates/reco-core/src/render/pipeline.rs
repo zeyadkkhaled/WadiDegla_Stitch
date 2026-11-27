@@ -780,6 +780,11 @@ impl StitchPipeline {
         self.renderer.set_window(window);
     }
 
+    /// PANORAMA PATCH (fill): fill style (0 smart, 1 blur, 2 solid colour).
+    pub fn set_fill_style(&mut self, style: u8, color: [f32; 3]) {
+        self.renderer.set_fill_style(style, color);
+    }
+
     /// PANORAMA PATCH: seam offset into the right camera's picture.
     pub fn set_seam_offset(&mut self, offset: f32) {
         self.renderer.set_seam_offset(offset);

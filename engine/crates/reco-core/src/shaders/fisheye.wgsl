@@ -38,6 +38,9 @@ struct Uniforms {
     mv: mat4x4<f32>,
     cyl: vec4<f32>,
     win: vec4<f32>,
+    // PANORAMA PATCH (fill): x = style (0 smart, 1 blur, 2 solid colour),
+    // yzw = solid colour (sRGB 0..1).
+    fillp: vec4<f32>,
 };
 
 // YUV420P plane textures (Y = full res R8Unorm, U/V = half res R8Unorm)
@@ -234,6 +237,47 @@ fn sample_yuv_lod(uv: vec2<f32>) -> vec3<f32> {
 /// Blurred, slightly darkened extension of the nearest picture edge: reads
 /// as a soft vignette rather than a hole. Blur radius grows with the
 /// distance outside the picture.
+/// PANORAMA PATCH (fill): cheap hash for dithering (no banding in gradients).
+fn hash2(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
+/// Average colour of a horizontal band of the picture around x (wide
+/// horizontal blur): stable from frame to frame.
+fn band(x: f32, y: f32) -> vec3<f32> {
+    var acc = vec3<f32>(0.0);
+    for (var i = -6; i <= 6; i = i + 1) {
+        let p = vec2<f32>(clamp(x + f32(i) * 0.02, 0.0, 1.0), y);
+        acc = acc + sample_yuv_lod(p);
+    }
+    return acc / 13.0;
+}
+
+/// Smart fill: above the picture, continue the sky as a smooth gradient
+/// (colour of the sky band next to the gap, extrapolated upwards, dithered);
+/// everywhere else, and when the top of the picture is not sky, a strongly
+/// blurred stretch of the nearest picture.
+fn smart_fill(duv: vec2<f32>, frag: vec2<f32>) -> vec3<f32> {
+    let blur = edge_fill(duv);
+    // Nearest picture point and the (horizontally blurred) colour there.
+    let c = clamp(duv, vec2<f32>(0.004), vec2<f32>(0.996));
+    let near = band(c.x, c.y);
+    let lum = dot(near, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let blue = near.b - 0.5 * (near.r + near.g);
+    // Sky: bright, blue, and the gap lies above the upper part of the picture.
+    let up = max(c.y - duv.y, 0.0);
+    let skyness = smoothstep(0.02, 0.09, blue) * smoothstep(0.28, 0.42, lum) * (1.0 - smoothstep(0.30, 0.45, c.y));
+    if skyness <= 0.001 {
+        return blur;
+    }
+    // Continue the sky's own vertical gradient (measured just inside the
+    // picture), damped with distance, dithered against banding.
+    let inner = band(c.x, min(c.y + 0.12, 1.0));
+    var sky = near + (near - inner) / 0.12 * (up * 0.6 / (1.0 + up));
+    sky = clamp(sky, vec3<f32>(0.0), vec3<f32>(1.0)) + vec3<f32>((hash2(frag) - 0.5) / 255.0);
+    return mix(blur, sky, skyness);
+}
+
 fn edge_fill(duv: vec2<f32>) -> vec3<f32> {
     let c = clamp(duv, vec2<f32>(0.004), vec2<f32>(0.996));
     let d = length(duv - c);
@@ -253,9 +297,12 @@ fn edge_fill(duv: vec2<f32>) -> vec3<f32> {
             n = n + 1.0;
         }
     }
-    // Darken with distance so it reads as a vignette, not as picture.
-    let fade = clamp(0.85 - d * 1.5, 0.3, 0.85);
-    return acc / n * fade;
+    // Slightly darker and less saturated with distance so it reads as
+    // background, without turning into a black hole.
+    let col = acc / n;
+    let l = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let k = min(d * 1.5, 1.0);
+    return mix(col, vec3<f32>(l), 0.3 * k) * (1.0 - 0.25 * k);
 }
 
 // ---- Fragment shader ----
@@ -323,14 +370,27 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         // drawn first, real picture from the right plane covers it); the
         // right plane only fills away from the seam so it never paints
         // over the left camera's real picture.
-        if u.lens_preview.z > 0.5 {
+        if u.lens_preview.z > 0.5 && u.lens_preview.z < 1.5 {
             var a = 1.0;
             if u.flags.x == 1u {
                 a = smoothstep(0.35, 0.6, uv.x);
             }
-            let filled = apply_color_transfer(edge_fill(distorted_uv), u.color_scale.xyz, u.color_offset_blend.xyz);
+            var c: vec3<f32>;
+            if u.fillp.x > 1.5 {
+                return vec4<f32>(u.fillp.yzw, a);
+            } else if u.fillp.x > 0.5 {
+                c = edge_fill(distorted_uv);
+            } else {
+                c = smart_fill(distorted_uv, in.clip_position.xy);
+            }
+            let filled = apply_color_transfer(c, u.color_scale.xyz, u.color_offset_blend.xyz);
             return vec4<f32>(filled, a);
         }
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    // PANORAMA PATCH (fill): the fill pass draws nothing where the camera
+    // saw something; the picture pass on top does.
+    if u.lens_preview.z > 0.5 && u.lens_preview.z < 1.5 {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
 
@@ -348,6 +408,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         // plane (more of the left camera); 0 = upstream behaviour.
         let edge_dist = uv.x - u.lens_preview.w;
         alpha = smoothstep(0.0, blend_width, edge_dist);
+    }
+
+    // PANORAMA PATCH (fill): feather the picture's own border so it melts
+    // into the fill underneath instead of ending in a hard line.
+    if u.lens_preview.z > 1.5 {
+        let edge = min(min(distorted_uv.x, 1.0 - distorted_uv.x), min(distorted_uv.y, 1.0 - distorted_uv.y));
+        alpha = alpha * smoothstep(0.0, 0.03, edge);
     }
 
     // Split-view separator line (1px white at the midpoint)

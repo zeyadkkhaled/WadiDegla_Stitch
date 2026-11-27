@@ -35,6 +35,12 @@ pub struct Pose {
     /// Seam position (fraction into the right camera's picture).
     #[serde(default)]
     pub seam: f32,
+    /// Fill style (0 smart, 1 blur, 2 solid).
+    #[serde(default)]
+    pub fill_style: u8,
+    /// Solid fill colour.
+    #[serde(default)]
+    pub fill_color: Option<[f32; 3]>,
 }
 
 impl Pose {
@@ -49,6 +55,8 @@ impl Pose {
             color: None,
             frame: v.frame,
             seam: 0.0,
+            fill_style: v.fill_style,
+            fill_color: Some(v.fill_color),
         }
     }
 
@@ -74,6 +82,7 @@ impl Pose {
             }
         }
         r.set_edge_fill(self.fill);
+        r.set_fill_style(self.fill_style, self.fill_color.unwrap_or(crate::frame::BRAND_BLACK));
         r.set_seam_offset(self.seam);
         r.set_color_transfer(self.color.unwrap_or(crate::color::IDENTITY));
     }
@@ -211,7 +220,13 @@ impl PreviewSession {
                 ));
             }
             let (_, lm, rm) = self.outline_masks.as_ref().expect("set above");
-            let mask = { let (yw, pt) = pose.render_pose(); rd.render(lm, rm, yw, pt) }?;
+            // The mask must not be filled / feathered / colour-shifted.
+            rd.set_edge_fill(false);
+            rd.set_color_transfer(crate::color::IDENTITY);
+            rd.set_seam_offset(0.0);
+            let mask = { let (yw, pt) = pose.render_pose(); rd.render(lm, rm, yw, pt) };
+            pose.apply(rd);
+            let mask = mask?;
             for (p, m) in px.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
                 if m[0] as u32 + m[1] as u32 + m[2] as u32 > 450 {
                     p[0] = 34;

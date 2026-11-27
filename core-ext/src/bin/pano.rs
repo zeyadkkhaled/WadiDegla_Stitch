@@ -552,6 +552,8 @@ fn main() -> Result<()> {
                         color: None,
                         frame: None,
                         seam: 0.0,
+                        fill_style: 0,
+                        fill_color: None,
                     },
                     false,
                     false,

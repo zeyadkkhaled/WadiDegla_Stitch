@@ -77,6 +77,8 @@ pub(crate) struct GpuUniforms {
     cyl: [f32; 4],
     /// PANORAMA PATCH: projection window [x_left, x_right, y_bottom, y_top].
     win: [f32; 4],
+    /// PANORAMA PATCH (fill): [style, r, g, b].
+    fillp: [f32; 4],
 }
 
 /// Vertex with 3D position and UV coordinates.
@@ -167,6 +169,30 @@ fn grid_vertices(aspect: f32, nx: u32, ny: u32) -> Vec<Vertex> {
 const GRID_NX: u32 = 96;
 const GRID_NY: u32 = 48;
 
+/// PANORAMA PATCH (fill): the fill pass uses a plane 3x larger (vertex uv
+/// -1..2, i.e. fragment uv -2.5..3.5) so every output pixel - including
+/// the gaps above / below the seam - belongs to some plane.
+fn fill_grid_vertices(aspect: f32, nx: u32, ny: u32) -> Vec<Vertex> {
+    let hw = 0.5;
+    let hh = 0.5 / aspect;
+    let (lo, hi) = (-1.0f32, 2.0f32);
+    let p = |i: u32, j: u32| {
+        let u = lo + (hi - lo) * i as f32 / nx as f32;
+        let v = lo + (hi - lo) * j as f32 / ny as f32;
+        Vertex {
+            position: [-hw + 2.0 * hw * u, hh - 2.0 * hh * v, 0.0],
+            uv: [u, v],
+        }
+    };
+    let mut out = Vec::with_capacity((nx * ny * 6) as usize);
+    for j in 0..ny {
+        for i in 0..nx {
+            out.extend([p(i, j + 1), p(i + 1, j + 1), p(i + 1, j), p(i, j + 1), p(i + 1, j), p(i, j)]);
+        }
+    }
+    out
+}
+
 // ---- Renderer ----
 
 /// Per-plane GPU resources (YUV textures + uniform buffer + bind groups).
@@ -177,6 +203,9 @@ struct PlaneResources {
     texture_bind_group: wgpu::BindGroup,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
+    /// PANORAMA PATCH (fill): uniforms of the fill pass.
+    fill_uniform_buffer: wgpu::Buffer,
+    fill_uniform_bind_group: wgpu::BindGroup,
     width: u32,
     height: u32,
 }
@@ -258,6 +287,8 @@ impl GpuPixelFormat {
 pub(crate) struct Renderer {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
+    /// PANORAMA PATCH (fill): larger grid for the fill pass.
+    fill_vertex_buffer: wgpu::Buffer,
     left: PlaneResources,
     right: PlaneResources,
     render_target: wgpu::Texture,
@@ -283,6 +314,8 @@ pub(crate) struct Renderer {
     window: Option<[f32; 4]>,
     /// PANORAMA PATCH: seam offset into the right plane (0 = upstream).
     seam_offset: f32,
+    /// PANORAMA PATCH (fill): [style (0 smart, 1 blur, 2 solid), r, g, b].
+    fill_style: [f32; 4],
     /// Stored for creating bind groups from external textures (zero-copy).
     texture_layout: wgpu::BindGroupLayout,
     /// Shared sampler, stored for bind group creation.
@@ -323,6 +356,11 @@ impl Renderer {
 
         // Vertex buffer (quad for both planes — same shape, different model matrices)
         let vertices = grid_vertices(scene.plane_aspect, GRID_NX, GRID_NY);
+        let fill_vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("fill_vertices"),
+            contents: bytemuck::cast_slice(&fill_grid_vertices(scene.plane_aspect, GRID_NX, GRID_NY)),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("quad_vertices"),
             contents: bytemuck::cast_slice(&vertices),
@@ -467,6 +505,7 @@ impl Renderer {
         Self {
             pipeline,
             vertex_buffer,
+            fill_vertex_buffer,
             left,
             right,
             render_target,
@@ -482,6 +521,7 @@ impl Renderer {
             panini_d: 1.0,
             window: None,
             seam_offset: 0.0,
+            fill_style: [0.0, 0.063, 0.059, 0.031],
             texture_layout,
             sampler,
             device: device.clone(),
@@ -596,6 +636,21 @@ impl Renderer {
             }],
         });
 
+        let fill_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(&format!("{label}_fill_uniforms")),
+            size: std::mem::size_of::<GpuUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let fill_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&format!("{label}_fill_uniform_bg")),
+            layout: uniform_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: fill_uniform_buffer.as_entire_binding(),
+            }],
+        });
+
         PlaneResources {
             y_texture,
             u_texture,
@@ -603,6 +658,8 @@ impl Renderer {
             texture_bind_group,
             uniform_buffer,
             uniform_bind_group,
+            fill_uniform_buffer,
+            fill_uniform_bind_group,
             width,
             height,
         }
@@ -863,6 +920,13 @@ impl Renderer {
         self.seam_offset = offset.clamp(0.0, 0.45);
     }
 
+    /// PANORAMA PATCH (fill): style of the fill for areas no camera saw:
+    /// 0 = smart (sky gradient above, blurred stretch elsewhere), 1 = blur
+    /// only, 2 = solid `color` (sRGB 0..1).
+    pub fn set_fill_style(&mut self, style: u8, color: [f32; 3]) {
+        self.fill_style = [style.min(2) as f32, color[0], color[1], color[2]];
+    }
+
     /// Create fresh `TextureView`s for the left plane's Y/U/V
     /// textures. Needed by [`crate::gpu::yuv_stack_packer::YuvStackPacker`]
     /// when replay recording is enabled: the packer samples the same
@@ -966,7 +1030,8 @@ impl Renderer {
         );
         left_uniforms.lens_preview[0] = correction;
         apply_transfer(&mut left_uniforms, &self.color_transfer[0]);
-        left_uniforms.lens_preview[2] = if self.edge_fill { 1.0 } else { 0.0 };
+        left_uniforms.lens_preview[2] = if self.edge_fill { 2.0 } else { 0.0 };
+        left_uniforms.fillp = self.fill_style;
         left_uniforms.mv = left_mv;
         left_uniforms.cyl = cyl;
         left_uniforms.win = win;
@@ -983,7 +1048,8 @@ impl Renderer {
         );
         right_uniforms.lens_preview[0] = correction;
         apply_transfer(&mut right_uniforms, &self.color_transfer[1]);
-        right_uniforms.lens_preview[2] = if self.edge_fill { 1.0 } else { 0.0 };
+        right_uniforms.lens_preview[2] = if self.edge_fill { 2.0 } else { 0.0 };
+        right_uniforms.fillp = self.fill_style;
         right_uniforms.mv = right_mv;
         right_uniforms.cyl = cyl;
         right_uniforms.win = win;
@@ -999,6 +1065,13 @@ impl Renderer {
             0,
             bytemuck::bytes_of(&right_uniforms),
         );
+        if self.edge_fill {
+            let (mut lf, mut rf) = (left_uniforms, right_uniforms);
+            lf.lens_preview[2] = 1.0;
+            rf.lens_preview[2] = 1.0;
+            gpu.queue.write_buffer(&self.left.fill_uniform_buffer, 0, bytemuck::bytes_of(&lf));
+            gpu.queue.write_buffer(&self.right.fill_uniform_buffer, 0, bytemuck::bytes_of(&rf));
+        }
 
         let mut encoder = gpu
             .device
@@ -1025,6 +1098,17 @@ impl Renderer {
             });
 
             pass.set_pipeline(&self.pipeline);
+            // PANORAMA PATCH (fill): both fills first (larger planes), then
+            // both pictures on top - a fill never covers real picture.
+            if self.edge_fill {
+                pass.set_vertex_buffer(0, self.fill_vertex_buffer.slice(..));
+                pass.set_bind_group(0, &self.left.texture_bind_group, &[]);
+                pass.set_bind_group(1, &self.left.fill_uniform_bind_group, &[]);
+                pass.draw(0..GRID_NX * GRID_NY * 6, 0..1);
+                pass.set_bind_group(0, &self.right.texture_bind_group, &[]);
+                pass.set_bind_group(1, &self.right.fill_uniform_bind_group, &[]);
+                pass.draw(0..GRID_NX * GRID_NY * 6, 0..1);
+            }
             pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
 
             pass.set_bind_group(0, &self.left.texture_bind_group, &[]);
@@ -1396,6 +1480,7 @@ pub(crate) fn build_gpu_uniforms(
         mv: [[0.0; 4]; 4],
         cyl: [0.0; 4],
         win: [0.0; 4],
+        fillp: [0.0; 4],
     }
 }
 

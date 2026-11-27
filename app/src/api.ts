@@ -151,7 +151,10 @@ export type Venue = {
   adjust?: [CameraAdjust, CameraAdjust];
   seam_offset?: number;
   blend?: number | null;
+  fill_style?: FillStyle;
+  fill_color?: [number, number, number] | null;
 };
+export type FillStyle = "smart" | "blur" | "solid" | "crop";
 
 export type JobInfo = {
   id: number;
@@ -236,6 +239,8 @@ export const api = {
     seam_offset?: number;
     blend?: number | null;
     reset?: boolean;
+    fill_style?: FillStyle;
+    fill_color?: [number, number, number] | null;
   }) => invoke<Venue>("set_venue_framing", { req }),
   framingGeometry: (venueId: string) => invoke<FramingGeometry>("framing_geometry", { venueId }),
   projectionOptions: (venueId: string) => invoke<ProjectionOption[]>("projection_options", { venueId }),

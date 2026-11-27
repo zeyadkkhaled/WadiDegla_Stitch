@@ -304,6 +304,35 @@ pub fn score(edge_growth: f32, empty: f32, projection: Projection) -> f32 {
     edge_growth.max(1.0).ln() + 3.0 * empty + if projection == Projection::Curved { 0.6 } else { 0.0 }
 }
 
+/// How areas no camera saw are filled.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FillStyle {
+    /// Sky gradient above the picture, blurred stretch elsewhere, feathered.
+    #[default]
+    Smart,
+    /// Blurred stretch of the nearest picture everywhere.
+    Blur,
+    /// One solid colour (default: brand near-black).
+    Solid,
+    /// Frame tightly around the outline (no margin), fill what remains (smart).
+    Crop,
+}
+
+impl FillStyle {
+    /// Engine style number (crop renders like smart).
+    pub fn engine(self) -> u8 {
+        match self {
+            FillStyle::Smart | FillStyle::Crop => 0,
+            FillStyle::Blur => 1,
+            FillStyle::Solid => 2,
+        }
+    }
+}
+
+/// Brand near-black #100F08.
+pub const BRAND_BLACK: [f32; 3] = [16.0 / 255.0, 15.0 / 255.0, 8.0 / 255.0];
+
 /// Per-camera picture adjustments on top of the automatic colour matching.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]

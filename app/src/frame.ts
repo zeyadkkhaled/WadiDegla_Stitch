@@ -81,7 +81,7 @@ export function boundary(f: Frame, n = 24): [number, number][] {
 }
 
 /** The overview: a wide curved view of the whole panorama. */
-export const OVERVIEW = { lonMin: -100, lonMax: 100, latMin: -55, latMax: 25 };
+export const OVERVIEW = { lonMin: -100, lonMax: 100, latMin: -45, latMax: 25 };
 
 export function overviewFrame(yaw: number): Frame {
   return {

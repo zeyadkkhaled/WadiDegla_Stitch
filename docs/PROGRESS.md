@@ -396,3 +396,65 @@ Tested in the isolated test copy over CDP (new `drag` / `key` driver commands): 
 (+10 px), Delete (12 -> 11 points), undo, Alt-move, "+" insert (12 -> 13), wheel zoom (195 %); on the calibrated
 venue an edit re-fitted the 3840x1080 view (41.9 -> 45.8 deg) without a calibration job. Auto-calibrate in the app
 (with lens detection) took 98 s: left / right "best match iPhone 11, 1x (auto-detected, 95 % / 99 %)".
+
+## Part 3 - Asymmetric framing, Panini, per-camera control (2026-11-27)
+
+**Why one symmetric zoom failed:** the left half is closer to its camera, so its near corner sits ~84 deg left of the
+halfway line while the right one is ~73 deg right. A symmetric frame must be as wide as the wider side on *both*
+sides; in Flat that means ~85 deg vertical FOV, objects at the edge ~50x wider than in the centre and big empty
+triangles above / below the seam.
+
+- **Off-centre (lens-shift) frame** (engine patch 6): one projection centred on the seam (halfway line) plus a
+  visible window in projection coordinates. Left and right edges are independent; the window keeps the output aspect,
+  so top / bottom move the frame up or down (four free edges would stretch the picture). Geometry is identical
+  across the seam - no kink, no size jump. Flat / Panini are computed in homogeneous form so the GPU clips exactly.
+- **Panini** projection with a strength slider (0 = Flat, 1 = classic Panini), next to Flat and Curved.
+- **Fit pitch** projects the outline (points on the camera picture border excluded) and takes its bounding box plus
+  2.5 % margin; extra height goes 65 % to the sky. **Auto projection** fits all three and picks the lowest score =
+  ln(edge growth) + 3 x unfilled share + 0.6 if Curved (bent lines). A comparison strip shows all three.
+- **Manual**: overview of the whole panorama (curved, -100..+100 deg) with the outline (green) and the frame
+  (yellow); drag the left / right handles to move each end, top / bottom handles to move the frame; Pan / Tilt / Width
+  sliders move all edges together. Saved with the venue; **Reset to automatic**.
+- **Per camera (advanced)**: roll fine-tune (rotation of each camera plane), exposure, brightness, contrast,
+  saturation, white balance (temperature / tint) on top of the automatic colour match; **seam position** (moves the
+  blend into the right camera, engine patch 6) and **blend width**. No per-camera zoom - see BACKLOG.
+- **Near corners**: checked on both pairs (`docs/framing/v03/raw_cameras_near_corners.jpg`): in both cameras the near
+  touchline runs behind the railing; the near corners are **not in either picture** (what Manual + Flat showed when
+  zoomed out was railing and fill). The framing step now warns when an outline runs into a picture edge ("this
+  corner wasn't filmed - mount the phones higher or further back"), and Recording tips has a new tip.
+
+Short pair, 3840x1080, Fit pitch:
+
+| Projection | Left / right edge | Object size at the edge | Unfilled |
+|---|---|---|---|
+| Flat (v0.2 style, symmetric needed 85 deg vertical) | -82 / +72 deg | x50 | 19 % |
+| Curved | -85 / +74 deg | x1.0 (lines bend) | 15 % |
+| **Panini (auto choice)** | **-84 / +73 deg** | **x1.8** | **9 %** |
+
+Images: `docs/framing/v03/fit_{panini,curved,flat}.jpg`.
+
+## Part 4 - Fill the empty areas in every mode (2026-11-27)
+
+- Engine patch 7 (extends patch 3): every camera plane is drawn twice - first a **fill pass** on a 3x larger plane (so
+  the gaps above / below the seam belong to a plane too), then the **picture pass** on top. A fill can never cover
+  real picture from either camera, so it never covers the pitch. The picture's own border is feathered (3 %) into the
+  fill. Fill is on in **every** mode (Fit, No empty, Manual, preview and export).
+- Styles (Venue > Framing > Empty areas, live preview): **Smart** (default) - above the picture the sky continues as
+  a gradient extrapolated from the sky band next to the gap (wide horizontal blur, dithered, used only where that band
+  is bright and blue); elsewhere a strongly blurred stretch of the nearest picture, slightly desaturated with
+  distance; **Blur**; **Solid colour** (default brand near-black #100F08, colour picker); **Crop to content** (tight
+  frame around the outline, rest filled smartly).
+- Temporally stable: the fill is built from wide-area averages of mostly static content (sky, railing). Measured on a
+  45 s export: mean frame-to-frame change inside the filled area **0.06** grey levels, vs 0.44 on the static railing
+  (camera noise).
+- Same render pass, no re-encode: **94.7 fps without fill vs 94.6 fps with** (short pair, 3840x1080, NVENC).
+- Warning in the framing step when part of the outline is outside the frame.
+
+Before / after (`docs/fill/before_after.jpg`): the v0.2 Manual + Flat + 85 deg situation (black triangles), the same
+framing in v0.3 (filled), and the Panini asymmetric fit. Also `panini_asymmetric_fit_{smart,blur,solid}.jpg`.
+
+UI test of Parts 3-4 (isolated test copy, CDP): comparison strip (Panini best: edges x1.8, 9 % filled; Curved x1.0,
+15 %; Flat x50, 19 %), fill-style buttons, corner warnings, overview with outline + frame + handles; dragging the left
+handle moved only the left edge (-84.1 -> -76.8 deg, right stays 73.0) and saved it to the venue. Fixed on the way:
+the outline overlay on the preview went through the new fill pass (now rendered without fill), Manual needed a frame
+to start from when none was cached (now the best fitted option), the overview was taller than needed.
