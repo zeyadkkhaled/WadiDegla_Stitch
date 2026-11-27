@@ -754,6 +754,22 @@ impl StitchPipeline {
         self.renderer.set_full_range(full_range);
     }
 
+    /// PANORAMA PATCH: per-camera colour matching, see
+    /// [`Renderer::set_color_transfer`](crate::render::renderer::Renderer::set_color_transfer).
+    pub fn set_color_transfer(&mut self, t: [[f32; 6]; 2]) {
+        self.renderer.set_color_transfer(t);
+    }
+
+    /// PANORAMA PATCH: soft edge fill instead of empty canvas.
+    pub fn set_edge_fill(&mut self, on: bool) {
+        self.renderer.set_edge_fill(on);
+    }
+
+    /// PANORAMA PATCH: cylindrical projection.
+    pub fn set_cylindrical(&mut self, on: bool) {
+        self.renderer.set_cylindrical(on);
+    }
+
     /// Access the rendered RGBA texture for NV12 conversion.
     pub fn render_target(&self) -> &wgpu::Texture {
         self.renderer.render_target()

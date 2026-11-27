@@ -37,11 +37,83 @@ pub struct Venue {
     pub full_pitch_views: Vec<(String, FullPitchView)>,
     /// Video size this venue was calibrated at.
     pub video_size: Option<(u32, u32)>,
+    /// Framing rule for the full-pitch view.
+    #[serde(default = "default_framing")]
+    pub framing: crate::view::Framing,
+    /// Curved (cylindrical) projection.
+    #[serde(default = "default_true")]
+    pub cylindrical: bool,
+    /// Hand-set view (Manual framing): yaw, pitch (rad), vertical FOV (deg).
+    #[serde(default)]
+    pub manual: Option<(f32, f32, f32)>,
+    /// The user confirmed the whole pitch is visible.
+    #[serde(default)]
+    pub framing_confirmed: bool,
     /// Last modified (RFC 3339).
     pub updated: String,
 }
 
+fn default_framing() -> crate::view::Framing {
+    crate::view::Framing::FitPitch
+}
+
+fn default_true() -> bool {
+    true
+}
+
 impl Venue {
+    /// Compute (and cache) the full-pitch view for an output size according
+    /// to the venue's framing settings.
+    pub fn resolve_view(&mut self, w: u32, h: u32) -> anyhow::Result<FullPitchView> {
+        if let Some(v) = self.view_for(w, h)
+            && v.framing == self.framing
+            && v.cylindrical == self.cylindrical
+            && (self.framing != crate::view::Framing::Manual
+                || self.manual.is_some_and(|m| (m.0, m.1, m.2) == (v.yaw, v.pitch, v.fov)))
+        {
+            return Ok(v);
+        }
+        let cal = self
+            .calibration
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("the venue is not calibrated yet"))?;
+        let (iw, ih) = self.video_size.unwrap_or((cal.left.width, cal.left.height));
+        let aspect = w as f32 / h as f32;
+        let v = match (self.framing, &self.field_roi, self.manual) {
+            (crate::view::Framing::Manual, _, Some((yaw, pitch, fov))) => {
+                let mut v = FullPitchView {
+                    yaw,
+                    pitch,
+                    fov,
+                    max_fov: fov,
+                    aspect,
+                    field_cut_left: None,
+                    field_cut_right: None,
+                    framing: crate::view::Framing::Manual,
+                    fill: true,
+                    cylindrical: self.cylindrical,
+                };
+                v.fill = crate::view::empty_fraction(&cal, iw, ih, &v)? > 0.0;
+                v
+            }
+            (crate::view::Framing::FitPitch, Some(roi), _) if roi.left.len() >= 3 && roi.right.len() >= 3 => {
+                crate::view::solve_fit_pitch(&cal, iw, ih, aspect, roi, 0.025, self.cylindrical)?
+            }
+            _ => crate::view::solve_full_pitch(
+                &cal,
+                iw,
+                ih,
+                &crate::view::SolveOptions {
+                    aspect,
+                    cylindrical: self.cylindrical,
+                    ..Default::default()
+                },
+            )?,
+        };
+        self.set_view(w, h, v);
+        Ok(v)
+    }
+
     /// Full-pitch view for an output size, if computed.
     pub fn view_for(&self, w: u32, h: u32) -> Option<FullPitchView> {
         let key = format!("{w}x{h}");
@@ -82,6 +154,9 @@ pub struct MatchProject {
     pub sync: Option<SyncReport>,
     /// Manual sync override (frames), if the user nudged it.
     pub sync_override: Option<i64>,
+    /// Per-camera colour matching measured for this match.
+    #[serde(default)]
+    pub color_match: Option<[[f32; 6]; 2]>,
     /// Venue id used.
     pub venue_id: Option<String>,
     /// Start/end suggestion.

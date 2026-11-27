@@ -28,6 +28,11 @@ struct Uniforms {
     // lens_preview.x: correction_amount (0.0 = no correction, 1.0 = full KB4)
     // lens_preview.y: split_view (> 0.5 = left half uncorrected, right half corrected)
     lens_preview: vec4<f32>,
+    // PANORAMA PATCH: model-view matrix and cylindrical projection
+    // parameters (x = enabled, y = horizontal half-extent in radians,
+    // z = vertical half-extent as tan(vfov / 2)).
+    mv: mat4x4<f32>,
+    cyl: vec4<f32>,
 };
 
 // YUV420P plane textures (Y = full res R8Unorm, U/V = half res R8Unorm)
@@ -50,7 +55,17 @@ struct VertexOutput {
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
-    out.clip_position = u.mvp * vec4<f32>(in.position, 1.0);
+    if u.cyl.x > 0.5 {
+        // PANORAMA PATCH: cylindrical projection. Horizontal position is
+        // linear in the viewing angle, vertical is tan(elevation): wide
+        // views keep their edges instead of stretching them.
+        let v = u.mv * vec4<f32>(in.position, 1.0);
+        let yaw = atan2(v.x, -v.z);
+        let h = v.y / max(length(v.xz), 1e-6);
+        out.clip_position = vec4<f32>(yaw / u.cyl.y, h / u.cyl.z, 0.5, 1.0);
+    } else {
+        out.clip_position = u.mvp * vec4<f32>(in.position, 1.0);
+    }
     out.uv = in.uv;
     return out;
 }
@@ -159,6 +174,71 @@ fn sample_yuv(uv: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(rgb, 1.0);
 }
 
+// ---- PANORAMA PATCH: edge fill ----
+
+/// Like `sample_yuv` but with an explicit LOD so it is legal inside
+/// non-uniform control flow.
+fn sample_yuv_lod(uv: vec2<f32>) -> vec3<f32> {
+    var p = uv;
+    if u.flags.z == 1u {
+        p = vec2<f32>(1.0 - uv.x, 1.0 - uv.y);
+    }
+    if u.flags.y == 2u {
+        return textureSampleLevel(t_y, s_video, p, 0.0).rgb;
+    }
+    let y_raw = textureSampleLevel(t_y, s_video, p, 0.0).r;
+    var u_raw: f32;
+    var v_raw: f32;
+    if u.flags.y == 1u {
+        let c = textureSampleLevel(t_u, s_video, p, 0.0);
+        u_raw = c.r;
+        v_raw = c.g;
+    } else {
+        u_raw = textureSampleLevel(t_u, s_video, p, 0.0).r;
+        v_raw = textureSampleLevel(t_v, s_video, p, 0.0).r;
+    }
+    var y: f32;
+    var cb: f32;
+    var cr: f32;
+    if u.flags.w == 1u {
+        y = y_raw;
+        cb = u_raw - 0.5;
+        cr = v_raw - 0.5;
+    } else {
+        y = (y_raw - 16.0 / 255.0) * (255.0 / 219.0);
+        cb = (u_raw - 128.0 / 255.0) * (255.0 / 224.0);
+        cr = (v_raw - 128.0 / 255.0) * (255.0 / 224.0);
+    }
+    return clamp(vec3<f32>(y + 1.5748 * cr, y - 0.1873 * cb - 0.4681 * cr, y + 1.8556 * cb), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+/// Blurred, slightly darkened extension of the nearest picture edge: reads
+/// as a soft vignette rather than a hole. Blur radius grows with the
+/// distance outside the picture.
+fn edge_fill(duv: vec2<f32>) -> vec3<f32> {
+    let c = clamp(duv, vec2<f32>(0.004), vec2<f32>(0.996));
+    let d = length(duv - c);
+    // Pull the sample point inwards as well, so the fill is an average of
+    // the nearby picture rather than a smear of the outermost pixel row.
+    let inward = normalize(vec2<f32>(0.5) - c + vec2<f32>(1e-5)) * (0.03 + d * 0.3);
+    let base = clamp(c + inward, vec2<f32>(0.0), vec2<f32>(1.0));
+    let r = 0.05 + d * 0.6;
+    var acc = vec3<f32>(0.0);
+    var n = 0.0;
+    for (var ring = 1; ring <= 3; ring = ring + 1) {
+        let rr = r * f32(ring) / 3.0;
+        for (var i = 0; i < 10; i = i + 1) {
+            let ang = f32(i) * 0.6283185 + f32(ring) * 0.31;
+            let p = clamp(base + rr * vec2<f32>(cos(ang), sin(ang)), vec2<f32>(0.0), vec2<f32>(1.0));
+            acc = acc + sample_yuv_lod(p);
+            n = n + 1.0;
+        }
+    }
+    // Darken with distance so it reads as a vignette, not as picture.
+    let fade = clamp(0.85 - d * 1.5, 0.3, 0.85);
+    return acc / n * fade;
+}
+
 // ---- Fragment shader ----
 
 @fragment
@@ -219,6 +299,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Bounds check — v2 uses separate textures (no stacking)
     if distorted_uv.x < 0.0 || distorted_uv.x > 1.0 ||
        distorted_uv.y < 0.0 || distorted_uv.y > 1.0 {
+        // PANORAMA PATCH: soft edge fill instead of empty canvas
+        // (lens_preview.z > 0.5). The left plane fills everywhere (it is
+        // drawn first, real picture from the right plane covers it); the
+        // right plane only fills away from the seam so it never paints
+        // over the left camera's real picture.
+        if u.lens_preview.z > 0.5 {
+            var a = 1.0;
+            if u.flags.x == 1u {
+                a = smoothstep(0.35, 0.6, uv.x);
+            }
+            let filled = apply_color_transfer(edge_fill(distorted_uv), u.color_scale.xyz, u.color_offset_blend.xyz);
+            return vec4<f32>(filled, a);
+        }
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
 

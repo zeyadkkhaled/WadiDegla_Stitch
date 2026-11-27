@@ -97,9 +97,32 @@ pub struct VideoInfo {
     pub audio_codec: Option<String>,
     /// File size in bytes.
     pub size_bytes: u64,
+    /// Transfer characteristic (e.g. "bt709", "arib-std-b67" = HLG, "smpte2084" = PQ).
+    #[serde(default)]
+    pub color_transfer: Option<String>,
+    /// Colour primaries (e.g. "bt709", "bt2020").
+    #[serde(default)]
+    pub color_primaries: Option<String>,
+    /// Pixel format (e.g. "yuv420p", "yuv420p10le").
+    #[serde(default)]
+    pub pix_fmt: Option<String>,
+    /// Dolby Vision metadata present.
+    #[serde(default)]
+    pub dolby_vision: bool,
+    /// 35 mm-equivalent focal length from phone metadata (e.g. 26 = 1x, 13 = 0.5x).
+    #[serde(default)]
+    pub focal_35mm: Option<f32>,
 }
 
 impl VideoInfo {
+    /// HDR video (HLG / PQ transfer or BT.2020 primaries) that must be
+    /// tone-mapped to SDR before stitching.
+    pub fn is_hdr(&self) -> bool {
+        matches!(self.color_transfer.as_deref(), Some("arib-std-b67" | "smpte2084"))
+            || self.color_primaries.as_deref() == Some("bt2020")
+            || self.dolby_vision
+    }
+
     /// Frames per second as a float.
     pub fn fps(&self) -> f64 {
         if self.fps_den == 0 {
@@ -134,6 +157,9 @@ struct ProbeStream {
     height: Option<u32>,
     r_frame_rate: Option<String>,
     avg_frame_rate: Option<String>,
+    color_transfer: Option<String>,
+    color_primaries: Option<String>,
+    pix_fmt: Option<String>,
     duration: Option<String>,
     #[serde(default)]
     tags: std::collections::HashMap<String, String>,
@@ -203,9 +229,17 @@ pub fn probe(path: &Path) -> Result<VideoInfo> {
         .unwrap_or((30, 1));
 
     let mut rotation = 0i32;
+    let mut dolby_vision = false;
     for sd in &video.side_data_list {
         if let Some(r) = sd.get("rotation").and_then(|v| v.as_f64()) {
             rotation = r.round() as i32;
+        }
+        if sd
+            .get("side_data_type")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| t.contains("DOVI"))
+        {
+            dolby_vision = true;
         }
     }
     if rotation == 0
@@ -244,6 +278,11 @@ pub fn probe(path: &Path) -> Result<VideoInfo> {
         model: tag("com.apple.quicktime.model"),
         audio_codec: audio.and_then(|a| a.codec_name.clone()),
         size_bytes,
+        color_transfer: video.color_transfer.clone().filter(|v| v != "unknown"),
+        color_primaries: video.color_primaries.clone().filter(|v| v != "unknown"),
+        pix_fmt: video.pix_fmt.clone(),
+        dolby_vision,
+        focal_35mm: tag("com.apple.quicktime.camera.focal_length.35mm_equivalent").and_then(|v| v.trim().parse().ok()),
     })
 }
 
@@ -491,15 +530,60 @@ fn test_encoder(enc: &str) -> bool {
 /// Encoder arguments for a high-quality intermediate with the given encoder.
 pub fn intermediate_encoder_args(enc: &str) -> Vec<String> {
     let v: Vec<&str> = match enc {
-        "h264_nvenc" => vec!["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "22", "-b:v", "0"],
-        "h264_qsv" => vec!["-c:v", "h264_qsv", "-global_quality", "22"],
-        "h264_amf" => vec!["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "21", "-qp_p", "23"],
-        "h264_videotoolbox" => vec!["-c:v", "h264_videotoolbox", "-q:v", "70"],
-        _ => vec!["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"],
+        "h264_nvenc" => vec!["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "18", "-b:v", "0", "-spatial-aq", "1"],
+        "h264_qsv" => vec!["-c:v", "h264_qsv", "-global_quality", "17"],
+        "h264_amf" => vec!["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "16", "-qp_p", "18"],
+        "h264_videotoolbox" => vec!["-c:v", "h264_videotoolbox", "-q:v", "80"],
+        _ => vec!["-c:v", "libx264", "-preset", "faster", "-crf", "16"],
     };
     let mut out: Vec<String> = v.into_iter().map(String::from).collect();
-    out.extend(["-pix_fmt", "yuv420p"].map(String::from));
+    // SDR BT.709 limited range, tagged so every player shows it correctly.
+    out.extend(
+        [
+            "-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+            "-color_range", "tv",
+        ]
+        .map(String::from),
+    );
+    // Some hardware encoders drop the primaries / transfer tags: stamp them
+    // into the bitstream so players never guess.
+    if enc.starts_with("h264") || enc == "libx264" {
+        out.extend(
+            ["-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0"]
+                .map(String::from),
+        );
+    }
     out
+}
+
+/// Can this ffmpeg run libplacebo (GPU tone-mapping via Vulkan)? Checked once.
+pub fn has_libplacebo() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        command("ffmpeg")
+            .args([
+                "-hide_banner", "-loglevel", "error", "-nostdin", "-init_hw_device", "vulkan", "-f", "lavfi", "-i",
+                "testsrc2=size=256x144:duration=0.1,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc",
+                "-vf", "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p",
+                "-f", "null", "-",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    })
+}
+
+/// FFmpeg filter that converts HDR (HLG / PQ / Dolby Vision, BT.2020) to SDR
+/// BT.709 with tone-mapping. `gpu` = libplacebo (BT.2390), otherwise the CPU
+/// zscale + mobius chain.
+pub fn hdr_to_sdr_filter(gpu: bool) -> &'static str {
+    if gpu {
+        "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p"
+    } else {
+        "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+    }
 }
 
 /// Free bytes on the volume that holds `path` (best effort).
@@ -568,6 +652,11 @@ mod tests {
             model: None,
             audio_codec: None,
             size_bytes: 0,
+            color_transfer: None,
+            color_primaries: None,
+            pix_fmt: None,
+            dolby_vision: false,
+            focal_35mm: None,
         };
         assert_eq!(v.display_size(), (1080, 1920));
         v.rotation = 180;

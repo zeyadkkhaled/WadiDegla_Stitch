@@ -86,6 +86,24 @@ enum Cmd {
         /// Input video (for its size).
         #[arg(long)]
         video: PathBuf,
+        /// "fit" (whole field outline in frame, soft fill) or "no-empty".
+        #[arg(long, default_value = "no-empty")]
+        framing: String,
+        /// Field outline JSON (`{"left": [[x,y],...], "right": [...]}`).
+        #[arg(long)]
+        roi: Option<PathBuf>,
+        /// Curved (cylindrical) projection.
+        #[arg(long)]
+        curved: bool,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Detect the pitch outline automatically (green area).
+    DetectPitch {
+        left: PathBuf,
+        right: PathBuf,
+        #[arg(long, allow_hyphen_values = true, default_value_t = 0)]
+        sync: i64,
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -126,6 +144,47 @@ enum Cmd {
         segment: Vec<String>,
         #[arg(long)]
         max_frames: Option<u64>,
+        /// Skip colour/exposure matching between the cameras.
+        #[arg(long)]
+        no_color_match: bool,
+        /// Write reco's per-frame pipeline events (JSONL) here.
+        #[arg(long)]
+        events: Option<PathBuf>,
+        /// Broadcast: ball | balanced | players.
+        #[arg(long, default_value = "balanced")]
+        follow: String,
+        /// Broadcast: calm | normal | fast.
+        #[arg(long, default_value = "normal")]
+        speed: String,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Statistics of a broadcast export from its events log.
+    BroadcastStats {
+        events: PathBuf,
+        #[arg(long, default_value_t = 30.0)]
+        fps: f64,
+    },
+    /// Debug overlay: full panorama with detections / target / camera box
+    /// over the broadcast output.
+    Overlay {
+        left: PathBuf,
+        right: PathBuf,
+        calibration: PathBuf,
+        /// Full-pitch view JSON (curved recommended).
+        #[arg(long)]
+        view: PathBuf,
+        /// Events JSONL of the broadcast export.
+        #[arg(long)]
+        events: PathBuf,
+        /// The broadcast export.
+        #[arg(long)]
+        broadcast: PathBuf,
+        /// Segment start used for the broadcast export (timeline seconds).
+        #[arg(long, default_value_t = 0.0)]
+        start: f64,
+        #[arg(long, default_value_t = 20.0)]
+        secs: f64,
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -281,21 +340,36 @@ fn main() -> Result<()> {
             width,
             height,
             video,
+            framing,
+            roi,
+            curved,
             output,
         } => {
             let cal = calibrate::load(&calibration)?;
             let i = media::probe(&video)?;
             let t = std::time::Instant::now();
-            let v = view::solve_full_pitch(
-                &cal,
-                i.width,
-                i.height,
-                &view::SolveOptions {
-                    aspect: width as f32 / height as f32,
-                    field_roi: cal.field_roi.clone(),
-                    ..Default::default()
-                },
-            )?;
+            let roi: Option<panorama_core::reco_core::calibration::FieldRoi> = match roi {
+                Some(f) => Some(serde_json::from_slice(&std::fs::read(f)?)?),
+                None => cal.field_roi.clone(),
+            };
+            let aspect = width as f32 / height as f32;
+            let v = if framing == "fit" {
+                let roi = roi.context("fit framing needs --roi (or an outline in the calibration)")?;
+                view::solve_fit_pitch(&cal, i.width, i.height, aspect, &roi, 0.025, curved)?
+            } else {
+                view::solve_full_pitch(
+                    &cal,
+                    i.width,
+                    i.height,
+                    &view::SolveOptions {
+                        aspect,
+                        field_roi: roi,
+                        cylindrical: curved,
+                        ..Default::default()
+                    },
+                )?
+            };
+            eprintln!("empty canvas in frame: {:.2} %", 100.0 * view::empty_fraction(&cal, i.width, i.height, &v)?);
             std::fs::write(&output, serde_json::to_string_pretty(&v)?)?;
             println!("{}", serde_json::to_string_pretty(&v)?);
             eprintln!("solved in {:.1}s", t.elapsed().as_secs_f64());
@@ -321,21 +395,28 @@ fn main() -> Result<()> {
             };
             let mut s = panorama_core::preview::PreviewSession::open(&left, &right, tl, Some(&cal), width, height)?;
             s.seek(at)?;
-            let pose = match view_file {
+            let (pose, fill, curved) = match view_file {
                 Some(f) => {
                     let v: view::FullPitchView = serde_json::from_slice(&std::fs::read(f)?)?;
-                    panorama_core::preview::Pose {
-                        yaw: v.yaw,
-                        pitch: v.pitch,
-                        fov: v.fov,
-                    }
+                    (panorama_core::preview::Pose::from_view(&v), v.fill, v.cylindrical)
                 }
-                None => panorama_core::preview::Pose {
-                    yaw: 0.0,
-                    pitch: 0.0,
-                    fov: 75.0,
-                },
+                None => (
+                    panorama_core::preview::Pose {
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        fov: 75.0,
+                        cylindrical: false,
+                        fill: false,
+                        color: None,
+                    },
+                    false,
+                    false,
+                ),
             };
+            if let Some(r) = s.renderer_mut() {
+                r.set_edge_fill(fill);
+                r.set_cylindrical(curved);
+            }
             let (px, w, h) = s.stitched_rgba(pose)?;
             view::save_rgba(&px, w, h, &output)?;
             let c = view::coverage_of(&px, w, h);
@@ -352,6 +433,10 @@ fn main() -> Result<()> {
             height,
             segment,
             max_frames,
+            no_color_match,
+            events,
+            follow,
+            speed,
             output,
         } => {
             let cal = calibrate::load(&calibration)?;
@@ -383,6 +468,21 @@ fn main() -> Result<()> {
                 model,
                 max_frames,
                 pad_to: None,
+                match_colors: !no_color_match,
+                broadcast: panorama_core::broadcast::BroadcastOptions {
+                    follow: match follow.as_str() {
+                        "ball" => panorama_core::broadcast::Follow::Ball,
+                        "players" => panorama_core::broadcast::Follow::Players,
+                        _ => panorama_core::broadcast::Follow::Balanced,
+                    },
+                    speed: match speed.as_str() {
+                        "calm" => panorama_core::broadcast::Speed::Calm,
+                        "fast" => panorama_core::broadcast::Speed::Fast,
+                        _ => panorama_core::broadcast::Speed::Normal,
+                    },
+                    min_fov: None,
+                },
+                events,
             };
             let r = export::run_export(&req, cancel.clone(), |p| {
                 eprint!(
@@ -392,6 +492,24 @@ fn main() -> Result<()> {
             })?;
             eprintln!();
             println!("{}", serde_json::to_string_pretty(&r)?);
+        }
+        Cmd::DetectPitch {
+            left,
+            right,
+            sync: off,
+            output,
+        } => {
+            let li = media::probe(&left)?;
+            let ri = media::probe(&right)?;
+            let tl = sync::Timeline {
+                offset_frames: off,
+                fps: li.fps(),
+                left_duration: li.duration,
+                right_duration: ri.duration,
+            };
+            let roi = panorama_core::pitch::detect(&left, &right, &tl, 0.0, tl.duration())?;
+            std::fs::write(&output, serde_json::to_string_pretty(&roi)?)?;
+            println!("{}", serde_json::to_string_pretty(&roi)?);
         }
         Cmd::Suggest { left, right, sync: off } => {
             let li = media::probe(&left)?;
@@ -423,6 +541,34 @@ fn main() -> Result<()> {
             s.activity.clear();
             println!("{}", serde_json::to_string_pretty(&s)?);
             eprintln!("analysis took {:.1}s", t.elapsed().as_secs_f64());
+        }
+        Cmd::BroadcastStats { events, fps } => {
+            let st = panorama_core::broadcast::analyse(&events, 16.0 / 9.0, fps, 40.0)?;
+            println!("{}", serde_json::to_string_pretty(&st)?);
+        }
+        Cmd::Overlay {
+            left,
+            right,
+            calibration,
+            view: view_file,
+            events,
+            broadcast,
+            start,
+            secs,
+            output,
+        } => {
+            let cal = calibrate::load(&calibration)?;
+            let v: view::FullPitchView = serde_json::from_slice(&std::fs::read(view_file)?)?;
+            let li = media::probe(&left)?;
+            let ri = media::probe(&right)?;
+            let tl = sync::Timeline {
+                offset_frames: cal.sync_offset,
+                fps: li.fps(),
+                left_duration: li.duration,
+                right_duration: ri.duration,
+            };
+            panorama_core::broadcast::render_overlay(&events, &left, &right, &cal, &tl, &v, start, secs, &broadcast, 16.0 / 9.0, &output)?;
+            println!("{}", output.display());
         }
         Cmd::CheckBlack { video, samples } => {
             for (t, n) in export::black_border_check(&video, samples)? {

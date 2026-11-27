@@ -177,3 +177,51 @@ items in `D:\PanoramaStudioTest`, 1 GB of AVIF test images in a cargo git checko
 ONNX Runtime package contents (kept the two DLLs in `D:\dev\ort\bin`, now set by `setup-env`), npm cache, and
 `cargo clean` + full rebuild to prove nothing needed was removed. C: 14 → 14 GB, D: 56 → 66 GB free.
 Found: your v0.1.1 is installed in `D:\wadi degla recordings\panorama view\` (left untouched).
+
+## Part 1 - Image quality (2026-11-27)
+
+**Cause found:** the real match recordings are **HDR** (HLG / BT.2020; the right phone 10-bit Dolby Vision). v0.1
+re-encoded them as if they were SDR, which is exactly the flat, grey look. Secondary: outputs carried no colour tags
+(players guess) and the two phones' exposures differed by 12-20 % (colour step at the seam).
+The SDR short clips were *not* degraded by the prepare step (v0.1 CQ 22 intermediate: SSIM 0.985 too).
+
+**Fixes:** HDR detected from ffprobe (transfer / primaries / Dolby Vision) and tone-mapped to BT.709 on the GPU
+(`libplacebo` BT.2390, Vulkan) with a CPU `zscale`+`mobius` fallback; HDR sides are always re-encoded. Intermediates
+at NVENC CQ 18 (`p5`, `hq`, spatial AQ), tagged BT.709 limited (`h264_metadata` bitstream filter). Outputs tagged
+BT.709 (engine patch 1). Per-camera colour/exposure matching from the overlap region (`color.rs`, engine patch 2).
+
+| Measure | v0.1 | v0.2 |
+|---|---|---|
+| Full match, output saturation (signalstats SATAVG) | 12.3 | **20.5** (+66 %) at the same mean luma (155) |
+| HDR frame, naive vs tone-mapped saturation (L / R) | 13.0 / 9.4 | 22.8 / 17.6 (`docs/quality/hdr_naive_vs_tonemapped_frames.jpg`) |
+| Short pair, prepare loss vs original (SSIM / PSNR) | 0.985 / 38.6 dB (CQ 22) | 0.985 / 38.5 dB (CQ 18) |
+| Short pair, stitch + encode loss vs lossless render of the same view | - | **SSIM 0.985 / PSNR 41.3 dB** |
+| Short pair, original left camera vs stitched left half (mean luma / sat) | - | 107.8 / 18.6 vs 105.6 / 18.7 |
+| Exposure difference between phones in the overlap | not corrected | short 0.40 vs 0.33, full 0.64 vs 0.57 -> matched |
+| Output colour tags | none | BT.709 / BT.709 / BT.709 / tv |
+
+Images: `docs/quality/` (crops, before/after, HDR comparison).
+
+## Part 2 - Framing: whole pitch visible (2026-11-27)
+
+The phones stand beside the halfway line, so the pitch spans ~155 deg. A flat (perspective) frame can show ~107 deg
+without stretching - that is why v0.1 cut the ends. Fit-pitch in *flat* mode needs ~75 deg vertical FOV (heavy
+stretching, 8.6 % filled corners); the real fix is the **curved (cylindrical) projection** (engine patch 4).
+
+- **Framing modes** (Venue): *Fit pitch* (default) - start from the widest view without empty areas, widen until
+  the outline's real boundary (far touchline, corners, goal mouths; parts on the camera picture border excluded)
+  fits, soft fill for anything no camera saw; *No empty areas* (v0.1 rule); *Manual* (pan / tilt / zoom sliders,
+  live preview, saved with the venue).
+- **Projection**: Flat / Curved, default **Curved**. Same vertical FOV: horizontal coverage **107 -> 157 deg (short),
+  107 -> 154 deg (full)**; both goals and the far corners inside the frame with **0 % fill** needed on both pairs.
+  The near corners sit beside the phones behind the railing - not visible to either camera.
+- **Fill** (engine patch 3): blurred, darkened edge extension instead of black, used only when the frame shows
+  something no camera saw.
+- **Automatic pitch outline** (`pitch.rs`): green-turf segmentation over 3 frames, largest region, convex hull,
+  <= 12 points; used when no outline is drawn, and offered as "Find the pitch automatically".
+- **Confirmation step** after Auto-calibrate: framed preview with the outline drawn on it and "Is the whole pitch
+  visible?" (Yes / adjust by hand).
+- Empty-canvas border pixels in exports: 0 except a few dozen flagged pixels in the dark gap under the railing.
+
+Before/after: `docs/framing/short_v01flat_vs_v02curved.jpg`, `docs/framing/full_v01flat_vs_v02curved.jpg`.
+Full match run (once): prepare 16 min (both halves, GPU tone-mapping), 5-min curved export 2.5 min.

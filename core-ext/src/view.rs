@@ -93,6 +93,21 @@ impl Renderer {
         self.inner.pipeline_mut().set_fov(fov);
     }
 
+    /// Curved (cylindrical) projection.
+    pub fn set_cylindrical(&mut self, on: bool) {
+        self.inner.pipeline_mut().set_cylindrical(on);
+    }
+
+    /// Soft edge fill for areas no camera saw.
+    pub fn set_edge_fill(&mut self, on: bool) {
+        self.inner.pipeline_mut().set_edge_fill(on);
+    }
+
+    /// Per-camera colour matching (see [`crate::color`]).
+    pub fn set_color_transfer(&mut self, t: [[f32; 6]; 2]) {
+        self.inner.pipeline_mut().set_color_transfer(t);
+    }
+
     /// Current vertical field of view (degrees).
     pub fn fov(&self) -> f32 {
         self.inner.pipeline().fov()
@@ -220,6 +235,28 @@ pub struct FullPitchView {
     pub field_cut_left: Option<f32>,
     /// See `field_cut_left`.
     pub field_cut_right: Option<f32>,
+    /// How this view was chosen.
+    #[serde(default)]
+    pub framing: Framing,
+    /// Fill areas no camera saw with a soft blurred edge (instead of black).
+    #[serde(default)]
+    pub fill: bool,
+    /// Curved (cylindrical) projection instead of flat (perspective).
+    #[serde(default)]
+    pub cylindrical: bool,
+}
+
+/// Framing rule for the full-pitch view.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Framing {
+    /// The whole field outline inside the frame; uncovered corners filled.
+    FitPitch,
+    /// Largest view with no empty areas at all (may cut pitch corners).
+    #[default]
+    NoEmpty,
+    /// Set by hand.
+    Manual,
 }
 
 /// Options for [`solve_full_pitch`].
@@ -235,6 +272,8 @@ pub struct SolveOptions {
     pub safety: f32,
     /// Field outline to centre on (optional).
     pub field_roi: Option<FieldRoi>,
+    /// Curved (cylindrical) projection.
+    pub cylindrical: bool,
 }
 
 impl Default for SolveOptions {
@@ -244,6 +283,7 @@ impl Default for SolveOptions {
             analysis_width: 640,
             safety: 0.025,
             field_roi: None,
+            cylindrical: false,
         }
     }
 }
@@ -256,6 +296,7 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
     let aw = opts.analysis_width.max(64);
     let ah = ((aw as f32 / opts.aspect).round() as u32).max(16) & !1;
     let mut r = Renderer::new(cal, aw, ah, in_w, in_h)?;
+    r.set_cylindrical(opts.cylindrical);
     let white = flat_frame(in_w, in_h, 180);
 
     let mut eval = |r: &mut Renderer, yaw: f32, pitch: f32, fov: f32| -> Result<Coverage> {
@@ -269,6 +310,9 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
     //    when one is drawn). Maximising the FOV with a free yaw would slide
     //    the view sideways to dodge the narrow "waist" at the seam and drop
     //    half the pitch, so yaw is fixed here.
+    // Centre on the picture itself. (Centring on the field outline was
+    // tried: automatic outlines include turf behind the goals and pulled
+    // the view sideways.)
     let roi_masks = opts.field_roi.as_ref().and_then(|roi| {
         (roi.left.len() >= 3 && roi.right.len() >= 3)
             .then(|| (roi_mask_frame(in_w, in_h, &roi.left), roi_mask_frame(in_w, in_h, &roi.right)))
@@ -276,11 +320,8 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
     let wide_fov = 100.0f32;
     let margins = |r: &mut Renderer, yaw: f32| -> Result<f32> {
         r.set_fov(wide_fov);
-        let px = match &roi_masks {
-            Some((lm, rm)) => r.render(lm, rm, yaw, 0.0)?,
-            None => r.render(&white, &white, yaw, 0.0)?,
-        };
-        let thr = if roi_masks.is_some() { 450 } else { 24 };
+        let px = r.render(&white, &white, yaw, 0.0)?;
+        let thr = 24;
         let col_has = |x: u32| {
             (0..ah).any(|y| {
                 let i = ((y * aw + x) * 4) as usize;
@@ -393,7 +434,158 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
         aspect: opts.aspect,
         field_cut_left: cut.0,
         field_cut_right: cut.1,
+        framing: Framing::NoEmpty,
+        fill: false,
+        cylindrical: opts.cylindrical,
     })
+}
+
+/// Frame where only the *real* pitch boundary of an outline is bright: the
+/// polygon edges that do not run along the camera picture's own border
+/// (those are where the camera's view ends, not where the pitch ends - e.g.
+/// turf right in front of the phones, which spans ~180 degrees and could
+/// never fit a frame).
+pub fn boundary_mask_frame(w: u32, h: u32, poly: &[[f64; 2]]) -> YuvFrame {
+    let mut f = flat_frame(w, h, 40);
+    let on_border = |p: &[f64; 2]| p[0] < 0.015 || p[0] > 0.985 || p[1] < 0.015 || p[1] > 0.985;
+    let n = poly.len();
+    let thick = (w.max(h) as f64 * 0.004).max(2.0) as i64;
+    // Keep the upper part of the outline: far touchline, far corners and the
+    // goal mouths. The lower ends of the goal lines run towards the near
+    // corners beside the phones (~80 degrees off-centre), which no flat
+    // frame can show; they are left to the curved projection.
+    let ys: Vec<f64> = poly.iter().filter(|p| !on_border(p)).map(|p| p[1]).collect();
+    let ytop = ys.iter().cloned().fold(1.0, f64::min);
+    let ybot = ys.iter().cloned().fold(0.0, f64::max);
+    let ycut = ytop + 0.6 * (ybot - ytop).max(0.0);
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        if on_border(&a) || on_border(&b) {
+            continue;
+        }
+        let steps = 400;
+        for k in 0..=steps {
+            let t = k as f64 / steps as f64;
+            let ny = a[1] + (b[1] - a[1]) * t;
+            if ny > ycut {
+                continue;
+            }
+            let x = ((a[0] + (b[0] - a[0]) * t) * w as f64) as i64;
+            let y = (ny * h as f64) as i64;
+            for dy in -thick..=thick {
+                for dx in -thick..=thick {
+                    let (xx, yy) = (x + dx, y + dy);
+                    if xx >= 0 && yy >= 0 && xx < w as i64 && yy < h as i64 {
+                        f.y[(yy as u32 * w + xx as u32) as usize] = 235;
+                    }
+                }
+            }
+        }
+    }
+    f
+}
+
+/// Pixel margins (left, right, top, bottom) between the field outline and
+/// the frame edges for a rendered mask view; `None` when no field is visible.
+fn roi_margins(px: &[u8], w: u32, h: u32) -> Option<(f32, f32, f32, f32)> {
+    let bright = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        px[i] as u32 + px[i + 1] as u32 + px[i + 2] as u32 > 450
+    };
+    let (mut x0, mut x1, mut y0, mut y1) = (w, 0u32, h, 0u32);
+    for y in 0..h {
+        for x in 0..w {
+            if bright(x, y) {
+                x0 = x0.min(x);
+                x1 = x1.max(x);
+                y0 = y0.min(y);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    (x1 >= x0 && y1 >= y0).then(|| (x0 as f32, (w - 1 - x1) as f32, y0 as f32, (h - 1 - y1) as f32))
+}
+
+/// "Fit pitch": start from the widest view with no empty areas (same
+/// projection) and widen it only if the field outline's real boundary (far
+/// touchline, corners, goal mouths - see [`boundary_mask_frame`]) still
+/// touches the left / right edge. Areas no camera saw that come into the
+/// frame are shown with the soft edge fill. With the curved projection the
+/// no-empty view usually already contains the whole pitch.
+pub fn solve_fit_pitch(
+    cal: &MatchCalibration,
+    in_w: u32,
+    in_h: u32,
+    aspect: f32,
+    roi: &FieldRoi,
+    margin: f32,
+    cylindrical: bool,
+) -> Result<FullPitchView> {
+    if roi.left.len() < 3 || roi.right.len() < 3 {
+        return Err(anyhow!("draw the field outline on both cameras first"));
+    }
+    let base = solve_full_pitch(
+        cal,
+        in_w,
+        in_h,
+        &SolveOptions {
+            aspect,
+            cylindrical,
+            ..Default::default()
+        },
+    )?;
+    let aw = 640u32;
+    let ah = ((aw as f32 / aspect).round() as u32).max(16) & !1;
+    let mut r = Renderer::new(cal, aw, ah, in_w, in_h)?;
+    r.set_cylindrical(cylindrical);
+    let lm = boundary_mask_frame(in_w, in_h, &roi.left);
+    let rm = boundary_mask_frame(in_w, in_h, &roi.right);
+    let need = margin * aw as f32;
+    let mut sides_ok = |r: &mut Renderer, fov: f32| -> Result<bool> {
+        r.set_fov(fov);
+        let px = r.render(&lm, &rm, base.yaw, base.pitch)?;
+        Ok(roi_margins(&px, aw, ah).is_none_or(|m| m.0 >= need && m.1 >= need))
+    };
+    let mut fov = base.fov;
+    if !sides_ok(&mut r, fov)? {
+        let (mut lo, mut hi) = (fov, (fov * 1.8).min(120.0));
+        if sides_ok(&mut r, hi)? {
+            for _ in 0..12 {
+                let mid = 0.5 * (lo + hi);
+                if sides_ok(&mut r, mid)? {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+        }
+        fov = hi;
+        log::info!("fit-pitch: widened {:.1} -> {:.1} deg so the outline fits", base.fov, fov);
+    }
+    let mut out = FullPitchView {
+        fov,
+        framing: Framing::FitPitch,
+        fill: false,
+        cylindrical,
+        field_cut_left: Some(0.0),
+        field_cut_right: Some(0.0),
+        ..base
+    };
+    out.fill = empty_fraction(cal, in_w, in_h, &out)? > 0.0;
+    Ok(out)
+}
+
+/// Fraction of the frame that is empty canvas (no camera saw it) for a view.
+pub fn empty_fraction(cal: &MatchCalibration, in_w: u32, in_h: u32, v: &FullPitchView) -> Result<f32> {
+    let aw = 640u32;
+    let ah = ((aw as f32 / v.aspect).round() as u32).max(16) & !1;
+    let mut r = Renderer::new(cal, aw, ah, in_w, in_h)?;
+    r.set_cylindrical(v.cylindrical);
+    r.set_fov(v.fov);
+    let white = flat_frame(in_w, in_h, 180);
+    let px = r.render(&white, &white, v.yaw, v.pitch)?;
+    Ok(coverage_of(&px, aw, ah).total as f32 / (aw * ah) as f32)
 }
 
 /// Bisection for the zero crossing of an increasing-or-decreasing function.

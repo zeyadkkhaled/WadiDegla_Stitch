@@ -71,6 +71,10 @@ pub(crate) struct GpuUniforms {
     color_offset_blend: [f32; 4],
     flags: [u32; 4],
     pub(crate) lens_preview: [f32; 4],
+    /// PANORAMA PATCH: model-view matrix (cylindrical projection).
+    mv: [[f32; 4]; 4],
+    /// PANORAMA PATCH: [enabled, half_hfov_rad, tan_half_vfov, 0].
+    cyl: [f32; 4],
 }
 
 /// Vertex with 3D position and UV coordinates.
@@ -104,6 +108,7 @@ impl Vertex {
 ///
 /// The quad lies in the XY plane, centered at origin. The model matrix
 /// positions and rotates it to match the v1 Three.js `PlaneGeometry`.
+#[allow(dead_code)] // PANORAMA PATCH: replaced by grid_vertices
 fn quad_vertices(aspect: f32) -> [Vertex; 6] {
     let hw = 0.5; // half width
     let hh = 0.5 / aspect; // half height
@@ -134,6 +139,31 @@ fn quad_vertices(aspect: f32) -> [Vertex; 6] {
         },
     ]
 }
+
+/// PANORAMA PATCH: the same quad tessellated into `nx` x `ny` cells, so a
+/// non-linear (cylindrical) vertex projection stays accurate.
+fn grid_vertices(aspect: f32, nx: u32, ny: u32) -> Vec<Vertex> {
+    let hw = 0.5;
+    let hh = 0.5 / aspect;
+    let p = |i: u32, j: u32| {
+        let u = i as f32 / nx as f32;
+        let v = j as f32 / ny as f32;
+        Vertex {
+            position: [-hw + 2.0 * hw * u, hh - 2.0 * hh * v, 0.0],
+            uv: [u, v],
+        }
+    };
+    let mut out = Vec::with_capacity((nx * ny * 6) as usize);
+    for j in 0..ny {
+        for i in 0..nx {
+            out.extend([p(i, j + 1), p(i + 1, j + 1), p(i + 1, j), p(i, j + 1), p(i + 1, j), p(i, j)]);
+        }
+    }
+    out
+}
+
+const GRID_NX: u32 = 96;
+const GRID_NY: u32 = 48;
 
 // ---- Renderer ----
 
@@ -236,6 +266,13 @@ pub(crate) struct Renderer {
     input_format: InputFormat,
     /// Full-range YUV (0-255) instead of limited (16-235).
     is_full_range: bool,
+    /// PANORAMA PATCH: per-camera YUV colour transfer (scale xyz, offset xyz),
+    /// index 0 = left, 1 = right. Identity by default.
+    color_transfer: [[f32; 6]; 2],
+    /// PANORAMA PATCH: soft edge fill instead of empty canvas.
+    edge_fill: bool,
+    /// PANORAMA PATCH: cylindrical instead of perspective projection.
+    cylindrical: bool,
     /// Stored for creating bind groups from external textures (zero-copy).
     texture_layout: wgpu::BindGroupLayout,
     /// Shared sampler, stored for bind group creation.
@@ -275,7 +312,7 @@ impl Renderer {
         });
 
         // Vertex buffer (quad for both planes — same shape, different model matrices)
-        let vertices = quad_vertices(scene.plane_aspect);
+        let vertices = grid_vertices(scene.plane_aspect, GRID_NX, GRID_NY);
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("quad_vertices"),
             contents: bytemuck::cast_slice(&vertices),
@@ -428,6 +465,9 @@ impl Renderer {
             output_height,
             input_format,
             is_full_range: false,
+            color_transfer: [[1.0, 1.0, 1.0, 0.0, 0.0, 0.0]; 2],
+            edge_fill: false,
+            cylindrical: false,
             texture_layout,
             sampler,
             device: device.clone(),
@@ -768,6 +808,25 @@ impl Renderer {
         self.is_full_range = full_range;
     }
 
+    /// PANORAMA PATCH: per-camera colour/exposure matching applied by the
+    /// shader's existing YUV transfer: `yuv * scale + offset` (Y in [0,1],
+    /// U/V in [-0.5, 0.5]). `[left, right]`, each `[sy, su, sv, oy, ou, ov]`.
+    pub fn set_color_transfer(&mut self, t: [[f32; 6]; 2]) {
+        self.color_transfer = t;
+    }
+
+    /// PANORAMA PATCH: fill areas no camera saw with a blurred extension of
+    /// the nearest picture edge instead of black.
+    pub fn set_edge_fill(&mut self, on: bool) {
+        self.edge_fill = on;
+    }
+
+    /// PANORAMA PATCH: cylindrical projection (curved touchlines, wide views
+    /// keep their edges). The viewport FOV keeps its meaning vertically.
+    pub fn set_cylindrical(&mut self, on: bool) {
+        self.cylindrical = on;
+    }
+
     /// Create fresh `TextureView`s for the left plane's Y/U/V
     /// textures. Needed by [`crate::gpu::yuv_stack_packer::YuvStackPacker`]
     /// when replay recording is enabled: the packer samples the same
@@ -846,6 +905,14 @@ impl Renderer {
         );
 
         let left_mvp = projection * view * scene.model_matrix_left();
+        let tan_half_v = (viewport.config.fov_degrees.to_radians() * 0.5).tan();
+        let cyl = if self.cylindrical {
+            [1.0, aspect * tan_half_v, tan_half_v, 0.0]
+        } else {
+            [0.0; 4]
+        };
+        let left_mv = matrix4_to_columns(&(view * scene.model_matrix_left()));
+        let right_mv = matrix4_to_columns(&(view * scene.model_matrix_right()));
         let correction = viewport.config.lens_correction_amount;
         let mut left_uniforms = build_gpu_uniforms(
             &left_mvp,
@@ -857,6 +924,10 @@ impl Renderer {
             self.is_full_range,
         );
         left_uniforms.lens_preview[0] = correction;
+        apply_transfer(&mut left_uniforms, &self.color_transfer[0]);
+        left_uniforms.lens_preview[2] = if self.edge_fill { 1.0 } else { 0.0 };
+        left_uniforms.mv = left_mv;
+        left_uniforms.cyl = cyl;
 
         let right_mvp = projection * view * scene.model_matrix_right();
         let mut right_uniforms = build_gpu_uniforms(
@@ -869,6 +940,10 @@ impl Renderer {
             self.is_full_range,
         );
         right_uniforms.lens_preview[0] = correction;
+        apply_transfer(&mut right_uniforms, &self.color_transfer[1]);
+        right_uniforms.lens_preview[2] = if self.edge_fill { 1.0 } else { 0.0 };
+        right_uniforms.mv = right_mv;
+        right_uniforms.cyl = cyl;
 
         gpu.queue.write_buffer(
             &self.left.uniform_buffer,
@@ -910,11 +985,11 @@ impl Renderer {
 
             pass.set_bind_group(0, &self.left.texture_bind_group, &[]);
             pass.set_bind_group(1, &self.left.uniform_bind_group, &[]);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..GRID_NX * GRID_NY * 6, 0..1);
 
             pass.set_bind_group(0, &self.right.texture_bind_group, &[]);
             pass.set_bind_group(1, &self.right.uniform_bind_group, &[]);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..GRID_NX * GRID_NY * 6, 0..1);
         }
 
         encoder
@@ -1274,7 +1349,19 @@ pub(crate) fn build_gpu_uniforms(
         // Full correction for normal stitching. LensPreviewRenderer
         // overrides this field for the single-camera preview mode.
         lens_preview: [1.0, 0.0, 0.0, 0.0],
+        mv: [[0.0; 4]; 4],
+        cyl: [0.0; 4],
     }
+}
+
+/// PANORAMA PATCH: copy a `[sy, su, sv, oy, ou, ov]` transfer into uniforms.
+fn apply_transfer(u: &mut GpuUniforms, t: &[f32; 6]) {
+    u.color_scale[0] = t[0];
+    u.color_scale[1] = t[1];
+    u.color_scale[2] = t[2];
+    u.color_offset_blend[0] = t[3];
+    u.color_offset_blend[1] = t[4];
+    u.color_offset_blend[2] = t[5];
 }
 
 /// Convert a nalgebra `Matrix4` to column-major `[[f32; 4]; 4]` for wgpu.

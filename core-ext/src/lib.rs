@@ -15,9 +15,13 @@
 pub use reco_core;
 pub use reco_io;
 
+pub mod broadcast;
 pub mod calibrate;
+pub mod checks;
+pub mod color;
 pub mod export;
 pub mod lens;
+pub mod pitch;
 pub mod media;
 pub mod prepare;
 pub mod preview;

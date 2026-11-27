@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Result, anyhow};
-use reco_core::calibration::MatchCalibration;
+use reco_core::calibration::{FieldRoi, MatchCalibration};
 use reco_core::source::YuvFrame;
 use reco_io::ffmpeg::decoder::VideoDecoder;
 
@@ -20,6 +20,36 @@ pub struct Pose {
     pub pitch: f32,
     /// Vertical FOV (deg).
     pub fov: f32,
+    /// Curved (cylindrical) projection.
+    #[serde(default)]
+    pub cylindrical: bool,
+    /// Soft edge fill for areas no camera saw.
+    #[serde(default)]
+    pub fill: bool,
+    /// Per-camera colour matching.
+    #[serde(default)]
+    pub color: Option<[[f32; 6]; 2]>,
+}
+
+impl Pose {
+    /// Pose of a full-pitch view.
+    pub fn from_view(v: &crate::view::FullPitchView) -> Self {
+        Self {
+            yaw: v.yaw,
+            pitch: v.pitch,
+            fov: v.fov,
+            cylindrical: v.cylindrical,
+            fill: v.fill,
+            color: None,
+        }
+    }
+
+    fn apply(&self, r: &mut Renderer) {
+        r.set_fov(self.fov);
+        r.set_cylindrical(self.cylindrical);
+        r.set_edge_fill(self.fill);
+        r.set_color_transfer(self.color.unwrap_or(crate::color::IDENTITY));
+    }
 }
 
 /// Open decoders + renderer.
@@ -32,6 +62,8 @@ pub struct PreviewSession {
     last: Option<(YuvFrame, YuvFrame)>,
     /// Next timeline time the sequential decoders are positioned at.
     cursor: f64,
+    outline: Option<FieldRoi>,
+    outline_masks: Option<(String, YuvFrame, YuvFrame)>,
 }
 
 /// Decode the frame at (or just after) `secs` from a decoder.
@@ -74,6 +106,8 @@ impl PreviewSession {
             fps,
             last: None,
             cursor: -1.0,
+            outline: None,
+            outline_masks: None,
         })
     }
 
@@ -81,6 +115,11 @@ impl PreviewSession {
     pub fn set_calibration(&mut self, c: &MatchCalibration, out_w: u32, out_h: u32) -> Result<()> {
         self.renderer = Some(Renderer::new(c, out_w, out_h, self.left.width(), self.left.height())?);
         Ok(())
+    }
+
+    /// The stitch renderer (None before calibration).
+    pub fn renderer_mut(&mut self) -> Option<&mut Renderer> {
+        self.renderer.as_mut()
     }
 
     /// Change the sync offset.
@@ -130,17 +169,43 @@ impl PreviewSession {
     pub fn stitched_jpeg(&mut self, pose: Pose, quality: u8) -> Result<Vec<u8>> {
         let (l, r) = self.last.as_ref().ok_or_else(|| anyhow!("no frame loaded"))?;
         let rd = self.renderer.as_mut().ok_or_else(|| anyhow!("not calibrated yet"))?;
-        rd.set_fov(pose.fov);
-        let px = rd.render(l, r, pose.yaw, pose.pitch)?;
+        pose.apply(rd);
+        let mut px = rd.render(l, r, pose.yaw, pose.pitch)?;
         let (w, h) = rd.size();
+        if let Some(roi) = self.outline.clone() {
+            // Draw the field outline over the picture (accent green).
+            let key = serde_json::to_string(&roi).unwrap_or_default();
+            if self.outline_masks.as_ref().is_none_or(|(k, _, _)| *k != key) {
+                let (iw, ih) = rd.input_size();
+                self.outline_masks = Some((
+                    key,
+                    crate::view::boundary_mask_frame(iw, ih, &roi.left),
+                    crate::view::boundary_mask_frame(iw, ih, &roi.right),
+                ));
+            }
+            let (_, lm, rm) = self.outline_masks.as_ref().expect("set above");
+            let mask = rd.render(lm, rm, pose.yaw, pose.pitch)?;
+            for (p, m) in px.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                if m[0] as u32 + m[1] as u32 + m[2] as u32 > 450 {
+                    p[0] = 34;
+                    p[1] = 230;
+                    p[2] = 94;
+                }
+            }
+        }
         rgba_to_jpeg(&px, w, h, quality)
+    }
+
+    /// Draw this field outline over stitched previews (None = off).
+    pub fn set_outline(&mut self, roi: Option<FieldRoi>) {
+        self.outline = roi;
     }
 
     /// Stitched RGBA of the current frame pair.
     pub fn stitched_rgba(&mut self, pose: Pose) -> Result<(Vec<u8>, u32, u32)> {
         let (l, r) = self.last.as_ref().ok_or_else(|| anyhow!("no frame loaded"))?;
         let rd = self.renderer.as_mut().ok_or_else(|| anyhow!("not calibrated yet"))?;
-        rd.set_fov(pose.fov);
+        pose.apply(rd);
         let px = rd.render(l, r, pose.yaw, pose.pitch)?;
         let (w, h) = rd.size();
         Ok((px, w, h))

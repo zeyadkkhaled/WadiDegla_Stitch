@@ -1,12 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { api, errText, fmtTime } from "../api";
+import { api, errText, fmtTime, type Pose } from "../api";
 import { ErrorBox, Spinner } from "./ui";
 
 /**
  * Stitched preview rendered by the engine as JPEG. Play mode asks for the
  * next frame 0.1 s later each time (about 10 frames per second).
  */
-export default function StitchedPreview({ id, start = 0, version = 0 }: { id: string; start?: number; version?: number }) {
+export default function StitchedPreview({
+  id,
+  start = 0,
+  version = 0,
+  outline = false,
+  pose = null,
+  hideViewToggle = false,
+}: {
+  id: string;
+  start?: number;
+  version?: number;
+  outline?: boolean;
+  pose?: Pose | null;
+  hideViewToggle?: boolean;
+}) {
   const [view, setView] = useState<"full" | "wide">("full");
   const [img, setImg] = useState<string | null>(null);
   const [t, setT] = useState(start);
@@ -16,7 +30,7 @@ export default function StitchedPreview({ id, start = 0, version = 0 }: { id: st
   const playRef = useRef(false);
 
   const load = async (time: number | null, step: number | null) => {
-    const f = await api.stitchedFrame({ id, t: time, step, view, width: view === "full" ? 1280 : 960 });
+    const f = await api.stitchedFrame({ id, t: time, step, view, width: view === "full" ? 1600 : 1200, outline, pose });
     setImg(f.image);
     setT(f.t);
     setDur(f.duration);
@@ -26,7 +40,7 @@ export default function StitchedPreview({ id, start = 0, version = 0 }: { id: st
     setError(null);
     load(t, null).catch((e) => setError(errText(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, view, version]);
+  }, [id, view, version, outline, pose?.yaw, pose?.pitch, pose?.fov, pose?.cylindrical]);
 
   useEffect(() => {
     playRef.current = playing;
@@ -55,7 +69,7 @@ export default function StitchedPreview({ id, start = 0, version = 0 }: { id: st
   return (
     <div>
       <div className="mb-2 flex items-center gap-2">
-        <div className="flex rounded-lg border border-line p-0.5 text-xs">
+        <div className={`flex rounded-lg border border-line p-0.5 text-xs ${hideViewToggle ? "hidden" : ""}`}>
           {(["full", "wide"] as const).map((v) => (
             <button
               key={v}

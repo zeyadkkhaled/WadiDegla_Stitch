@@ -182,7 +182,8 @@ pub fn choose_target(left: &VideoInfo, right: &VideoInfo) -> TargetFormat {
 
 /// Does `info` need re-encoding to match `t`?
 pub fn needs_reencode(info: &VideoInfo, t: &TargetFormat) -> bool {
-    info.rotation != 0
+    info.is_hdr()
+        || info.rotation != 0
         || info.width != t.width
         || info.height != t.height
         || (info.fps() - t.fps()).abs() > 0.01
@@ -217,6 +218,7 @@ pub fn prepare_pair(
             .unwrap_or_else(|| "libx264".into()),
     };
 
+    let gpu_tonemap = (left[0].1.is_hdr() || right[0].1.is_hdr()) && media::has_libplacebo();
     let mut sides = Vec::new();
     for (name, files) in [("left", &left), ("right", &right)] {
         let first = &files[0].1;
@@ -229,6 +231,9 @@ pub fn prepare_pair(
         } else {
             let out = opts.work_dir.join(format!("{name}_prepared.mp4"));
             let mut args: Vec<OsString> = Vec::new();
+            if reencode && first.is_hdr() && gpu_tonemap {
+                args.extend(["-init_hw_device", "vulkan"].map(OsString::from));
+            }
             let list;
             if joined {
                 list = write_concat_list(&opts.work_dir.join(format!("{name}_list.txt")), &sources)?;
@@ -244,7 +249,7 @@ pub fn prepare_pair(
             }
             args.extend(["-map", "0:v:0", "-map", "0:a:0?", "-dn", "-sn"].map(OsString::from));
             if reencode {
-                let mut what = Vec::new();
+                let mut what: Vec<String> = Vec::new();
                 if first.rotation != 0 {
                     what.push(format!("rotation {}°", first.rotation));
                 }
@@ -256,9 +261,24 @@ pub fn prepare_pair(
                     what.push(format!("{:.2} -> {:.2} fps", first.fps(), target.fps()));
                 }
                 notes.push(format!("{name}: re-encoded with {encoder} ({})", what.join(", ")));
+                if first.is_hdr() {
+                    what.push(format!(
+                        "HDR {} tone-mapped to SDR",
+                        match first.color_transfer.as_deref() {
+                            Some("arib-std-b67") => "HLG",
+                            Some("smpte2084") => "PQ",
+                            _ => "BT.2020",
+                        }
+                    ));
+                }
+                let tonemap = if first.is_hdr() {
+                    format!("{},", media::hdr_to_sdr_filter(gpu_tonemap))
+                } else {
+                    String::new()
+                };
                 let vf = format!(
-                    "fps={}/{},scale={}:{}:force_original_aspect_ratio=increase:flags=lanczos,crop={}:{},setsar=1",
-                    target.fps_num, target.fps_den, target.width, target.height, target.width, target.height
+                    "fps={}/{},{}scale={}:{}:force_original_aspect_ratio=increase:flags=lanczos,crop={}:{},setsar=1",
+                    target.fps_num, target.fps_den, tonemap, target.width, target.height, target.width, target.height
                 );
                 args.extend(["-vf".into(), OsString::from(vf), "-fps_mode".into(), "cfr".into()]);
                 for a in media::intermediate_encoder_args(&encoder) {
@@ -378,6 +398,11 @@ mod tests {
             model: None,
             audio_codec: Some("aac".into()),
             size_bytes: 0,
+            color_transfer: None,
+            color_primaries: None,
+            pix_fmt: None,
+            dolby_vision: false,
+            focal_35mm: None,
         }
     }
 

@@ -4,7 +4,7 @@ import { t } from "../strings";
 import { useStore } from "../store";
 import { ErrorBox, Section, Spinner } from "../components/ui";
 import RoiEditor from "../components/RoiEditor";
-import StitchedPreview from "../components/StitchedPreview";
+import FramingPanel from "../components/FramingPanel";
 
 function LensPicker({
   label,
@@ -80,6 +80,7 @@ export default function StepVenue({
   const [cams, setCams] = useState<{ left: string; right: string } | null>(null);
   const [error, setError] = useState<{ m: string; d?: string } | null>(null);
   const [starting, setStarting] = useState(false);
+  const [detecting, setDetecting] = useState(false);
   const w = m.prepared?.target.width ?? 1920;
   const h = m.prepared?.target.height ?? 1080;
   const model = m.prepared?.left.info.model ?? null;
@@ -197,7 +198,27 @@ export default function StepVenue({
             </label>
           </Section>
 
-          <Section title={t.venue.outline}>
+          <Section
+            title={t.venue.outline}
+            right={
+              <button
+                className="btn btn-sm"
+                disabled={detecting}
+                onClick={async () => {
+                  setDetecting(true);
+                  try {
+                    setRoi(await api.detectPitch(m.id));
+                  } catch (e) {
+                    setError({ m: t.venue.detectFailed, d: errText(e) });
+                  } finally {
+                    setDetecting(false);
+                  }
+                }}
+              >
+                {detecting && <Spinner />} {t.venue.detect}
+              </button>
+            }
+          >
             <p className="mb-3 text-xs text-muted">{t.venue.outlineHelp}</p>
             {cams ? (
               <div className="grid grid-cols-2 gap-3">
@@ -219,10 +240,8 @@ export default function StepVenue({
 
       {error && <ErrorBox message={error.m} details={error.d} onClose={() => setError(null)} />}
 
-      {m.venue_id && !busy && (
-        <Section title={`Preview - ${venue?.name ?? ""}`}>
-          <StitchedPreview id={m.id} start={m.suggestion?.start ?? 0} version={jobsVersion} />
-        </Section>
+      {m.venue_id && !busy && venue && venue.id === m.venue_id && (
+        <FramingPanel matchId={m.id} venue={venue} onChange={setVenue} start={m.suggestion?.start ?? 0} />
       )}
 
       <div className="flex justify-end">

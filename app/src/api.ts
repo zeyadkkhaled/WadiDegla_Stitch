@@ -72,7 +72,18 @@ export type LensCandidate = { camera: string; lens: string; width: number; heigh
 export type CameraParams = { width: number; height: number; fx: number; fy: number; cx: number; cy: number; d: number[] };
 export type LensChoice = { candidate: LensCandidate | null; params: CameraParams };
 export type FieldRoi = { left: [number, number][]; right: [number, number][] };
-export type FullPitchView = { yaw: number; pitch: number; fov: number; max_fov: number; aspect: number };
+export type Framing = "fit_pitch" | "no_empty" | "manual";
+export type FullPitchView = {
+  yaw: number;
+  pitch: number;
+  fov: number;
+  max_fov: number;
+  aspect: number;
+  framing?: Framing;
+  fill?: boolean;
+  cylindrical?: boolean;
+};
+export type Pose = { yaw: number; pitch: number; fov: number; cylindrical?: boolean; fill?: boolean; color?: number[][] | null };
 
 export type Venue = {
   id: string;
@@ -83,6 +94,10 @@ export type Venue = {
   field_roi: FieldRoi | null;
   full_pitch_views: [string, FullPitchView][];
   video_size: [number, number] | null;
+  framing: Framing;
+  cylindrical: boolean;
+  manual: [number, number, number] | null;
+  framing_confirmed: boolean;
   updated: string;
 };
 
@@ -136,8 +151,19 @@ export const api = {
   setSyncOverride: (id: string, frames: number | null) => invoke<MatchProject>("set_sync_override", { id, frames }),
   cameraFrames: (id: string, t: number, width: number) =>
     invoke<{ left: string; right: string; duration: number }>("camera_frames", { id, t, width }),
-  stitchedFrame: (req: { id: string; t?: number | null; step?: number | null; view: "full" | "wide"; width: number; venue?: Venue | null }) =>
-    invoke<PreviewFrame>("stitched_frame", { req }),
+  stitchedFrame: (req: {
+    id: string;
+    t?: number | null;
+    step?: number | null;
+    view: "full" | "wide";
+    width: number;
+    venue?: Venue | null;
+    pose?: Pose | null;
+    outline?: boolean;
+  }) => invoke<PreviewFrame>("stitched_frame", { req }),
+  detectPitch: (id: string) => invoke<FieldRoi>("detect_pitch", { id }),
+  setVenueFraming: (req: { venue_id: string; framing: Framing; cylindrical: boolean; manual: [number, number, number] | null; confirmed: boolean }) =>
+    invoke<Venue>("set_venue_framing", { req }),
   lensSearch: (query: string, width: number, height: number) => invoke<LensCandidate[]>("lens_search", { query, width, height }),
   lensDefault: (model: string | null, width: number, height: number) => invoke<LensChoice | null>("lens_default", { model, width, height }),
   lensChoose: (candidate: LensCandidate, width: number, height: number) => invoke<LensChoice>("lens_choose", { candidate, width, height }),

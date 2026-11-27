@@ -96,6 +96,19 @@ pub struct ExportRequest {
     /// around a 1920x540 full-pitch view). The bars are intentional.
     #[serde(default)]
     pub pad_to: Option<(u32, u32)>,
+    /// Match colour / exposure between the cameras (measured on the overlap).
+    #[serde(default = "default_true")]
+    pub match_colors: bool,
+    /// Broadcast tuning.
+    #[serde(default)]
+    pub broadcast: crate::broadcast::BroadcastOptions,
+    /// Write reco's per-frame pipeline events (detections, poses) here.
+    #[serde(default)]
+    pub events: Option<PathBuf>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Progress report.
@@ -174,6 +187,10 @@ impl Panner for SafePanner {
         let p = self.inner.decide_with_lookahead(world, future, ctx);
         self.fix(p)
     }
+
+    fn debug_event(&self, frame_index: u64) -> Option<reco_core::detect::pipeline_event::PipelineEvent> {
+        self.inner.debug_event(frame_index)
+    }
 }
 
 /// Run an export (blocking). `cancel` stops it; progress is reported often.
@@ -203,16 +220,13 @@ pub fn run_export(
     } else {
         req.segments.clone()
     };
+    let tl = crate::sync::Timeline {
+        offset_frames: req.sync_offset.unwrap_or(req.calibration.sync_offset),
+        fps,
+        left_duration: media::probe(&req.left)?.duration,
+        right_duration: media::probe(&req.right)?.duration,
+    };
     let total_frames: u64 = {
-        let lt = media::probe(&req.left)?.duration;
-        let rt = media::probe(&req.right)?.duration;
-        let off = req.sync_offset.unwrap_or(req.calibration.sync_offset);
-        let tl = crate::sync::Timeline {
-            offset_frames: off,
-            fps,
-            left_duration: lt,
-            right_duration: rt,
-        };
         let total_secs: f64 = segs
             .iter()
             .map(|s| s.end.min(tl.duration()) - s.start.max(0.0))
@@ -228,6 +242,31 @@ pub fn run_export(
     if let Some(dir) = req.output.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    // Colour / exposure matching, measured once over the exported range.
+    let color = if req.match_colors {
+        on_progress(&ExportProgress {
+            frames_total: total_frames,
+            stage: "Matching the cameras' colours".into(),
+            ..Default::default()
+        });
+        let a = segs.first().map(|s| s.start).unwrap_or(0.0);
+        let b = segs.last().map(|s| s.end).unwrap_or(f64::INFINITY).min(tl.duration());
+        match crate::color::compute(&req.calibration, &req.left, &req.right, &tl, a, b) {
+            Ok(c) => {
+                log::info!(
+                    "colour match: left {:?} right {:?} -> {:?} ({} samples)",
+                    c.left_mean, c.right_mean, c.transfer, c.samples
+                );
+                c.transfer
+            }
+            Err(e) => {
+                log::warn!("colour match skipped: {e}");
+                crate::color::IDENTITY
+            }
+        }
+    } else {
+        crate::color::IDENTITY
+    };
     // With letterboxing, render to a temporary file first.
     let final_output = req.output.clone();
     let render_output = if req.pad_to.is_some() {
@@ -256,7 +295,7 @@ pub fn run_export(
         } else {
             "Rendering".to_string()
         };
-        let job = build_job(req, seg, &part)?;
+        let job = build_job(req, seg, &part, color)?;
         let tx2 = tx.clone();
         let stage2 = stage.clone();
         let seg_start = Instant::now();
@@ -373,7 +412,7 @@ pub fn run_export(
     })
 }
 
-fn build_job(req: &ExportRequest, seg: &Segment, out: &Path) -> Result<StitchJob> {
+fn build_job(req: &ExportRequest, seg: &Segment, out: &Path, color: [[f32; 6]; 2]) -> Result<StitchJob> {
     let mut cal = req.calibration.clone();
     cal.blend_width = BLEND_WIDTH;
     let (quality, qv) = req.quality.reco();
@@ -398,11 +437,19 @@ fn build_job(req: &ExportRequest, seg: &Segment, out: &Path) -> Result<StitchJob
     if let Some(m) = req.max_frames {
         job = job.max_frames(m);
     }
+    if color != crate::color::IDENTITY {
+        job = job.on_session(move |session, _source| session.pipeline_mut().set_color_transfer(color));
+    }
+    if let Some(ev) = &req.events {
+        job = job.events(ev);
+    }
     match req.mode {
         ViewMode::FullPitch => {
             let v = req.full_pitch.expect("checked above");
             job = job.on_session(move |session, _source| {
                 session.pipeline_mut().set_fov(v.fov);
+                session.pipeline_mut().set_edge_fill(v.fill);
+                session.pipeline_mut().set_cylindrical(v.cylindrical);
                 // fov_degrees None: the session keeps our pipeline FOV and only
                 // clamps yaw/pitch, which are already inside the covered area.
                 session.set_panner(Box::new(FixedPanner {
@@ -419,6 +466,12 @@ fn build_job(req: &ExportRequest, seg: &Segment, out: &Path) -> Result<StitchJob
             let roi = cal.field_roi.clone();
             let cal_for_table = cal.clone();
             let aspect = req.width as f32 / req.height as f32;
+            let bopts = req.broadcast;
+            let diag = crate::broadcast::ai_diagnostics(&model);
+            log::info!(
+                "broadcast diagnostics: model {} ({} bytes, sha256 {}), providers {:?}, errors {:?}, ORT library {:?}",
+                diag.model, diag.model_bytes, diag.model_sha256, diag.providers, diag.provider_errors, diag.ort_library
+            );
             job = job.lookahead(1.5).on_session(move |session, source| {
                 let info = source.info();
                 let is_10bit = source.gpu_pixel_format()
@@ -437,12 +490,10 @@ fn build_job(req: &ExportRequest, seg: &Segment, out: &Path) -> Result<StitchJob
                         // poses stay inside the measured picture coverage.
                         match crate::view::CoverageTable::build(&cal_for_table, info.width, info.height, aspect) {
                             Ok(table) => {
+                                let span = session.panorama_extent().map(|e| e.yaw_span());
                                 let fp = reco_autocam::panners::FieldPanner::with_config(
                                     info.fps as f32,
-                                    reco_autocam::panners::FieldPannerConfig {
-                                        ball_weight: 0.20,
-                                        ..Default::default()
-                                    },
+                                    crate::broadcast::panner_config(&bopts, span, aspect),
                                 );
                                 let default_fov = session.pipeline().fov();
                                 session.set_panner(Box::new(SafePanner {

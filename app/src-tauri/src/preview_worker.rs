@@ -26,6 +26,8 @@ pub struct OpenSpec {
     pub calibration: Option<MatchCalibration>,
     /// Stitched output size.
     pub size: (u32, u32),
+    /// Field outline to draw over stitched previews.
+    pub outline: Option<panorama_core::reco_core::calibration::FieldRoi>,
 }
 
 enum Req {
@@ -191,7 +193,8 @@ fn run(rx: Receiver<Req>) {
                             }
                         }
                     }
-                    let jpg = o.session.stitched_jpeg(pose, 78)?;
+                    o.session.set_outline(spec.outline.clone());
+                    let jpg = o.session.stitched_jpeg(pose, 82)?;
                     Ok((data_url(&jpg), o.t))
                 })();
                 let _ = reply.send(r);

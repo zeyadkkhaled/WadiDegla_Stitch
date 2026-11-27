@@ -435,6 +435,7 @@ async fn camera_frames(state: State<'_, AppState>, id: String, t: f64, width: u3
         timeline: tl,
         calibration: None,
         size: (16, 16),
+        outline: None,
     };
     let (left, right) = state.preview.cameras(spec, t.clamp(0.0, tl.duration()), width).map_err(err)?;
     Ok(CameraFrames {
@@ -454,6 +455,12 @@ struct PreviewReq {
     width: u32,
     /// Venue to use instead of the match's (venue setup step).
     venue: Option<Venue>,
+    /// Explicit pose (manual framing preview).
+    #[serde(default)]
+    pose: Option<Pose>,
+    /// Draw the field outline over the picture.
+    #[serde(default)]
+    outline: bool,
 }
 
 #[derive(Serialize)]
@@ -476,29 +483,40 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
             lib.load_venue(&vid).map_err(err)?
         }
     };
+    let mut venue = venue;
     let cal = venue.calibration.clone().ok_or("The venue is not calibrated yet.")?;
-    let (pose, size) = if req.view == "full" {
-        let v = venue
-            .view_for(3840, 1080)
-            .or_else(|| venue.full_pitch_views.first().map(|(_, v)| *v))
-            .ok_or("The full-pitch view is not computed yet.")?;
-        let w = req.width.max(320) & !3;
+    let w = req.width.max(320) & !3;
+    let color = m.color_match;
+    let (pose, size) = if let Some(mut p) = req.pose {
+        // Manual framing preview at the full-pitch aspect.
+        p.color = color;
+        (p, (w, ((w as f32 * 1080.0 / 3840.0).round() as u32).max(2) & !1))
+    } else if req.view == "full" {
+        let v = tauri::async_runtime::spawn_blocking({
+            let mut v2 = venue.clone();
+            move || v2.resolve_view(3840, 1080).map(|v| (v, v2))
+        })
+        .await
+        .map_err(err)?
+        .map_err(err)?;
+        let (v, updated) = v;
+        if updated.full_pitch_views.len() != venue.full_pitch_views.len() || venue.view_for(3840, 1080) != Some(v) {
+            venue = updated;
+            let _ = lib.save_venue(&venue);
+        }
         let h = ((w as f32 / v.aspect).round() as u32).max(2) & !1;
-        (
-            Pose {
-                yaw: v.yaw,
-                pitch: v.pitch,
-                fov: v.fov,
-            },
-            (w, h),
-        )
+        let mut p = Pose::from_view(&v);
+        p.color = color;
+        (p, (w, h))
     } else {
-        let w = req.width.max(320) & !3;
         (
             Pose {
                 yaw: 0.0,
                 pitch: 0.0,
                 fov: 75.0,
+                cylindrical: false,
+                fill: false,
+                color,
             },
             (w, (w * 9 / 16) & !1),
         )
@@ -510,6 +528,7 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
         timeline: tl,
         calibration: Some(cal),
         size,
+        outline: if req.outline { venue.field_roi.clone() } else { None },
     };
     let t = req.t.map(|t| t.clamp(0.0, (tl.duration() - 0.1).max(0.0)));
     let (image, t) = state.preview.stitched(spec, t, req.step, pose).map_err(err)?;
@@ -640,35 +659,53 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
             }
             rep.update(0.6, "Finding the full-pitch view", None, None);
             let p = m.prepared.as_ref().expect("prepared");
+            // No outline drawn: suggest one from the green area.
+            let (a, b) = m
+                .suggestion
+                .as_ref()
+                .map(|s| (s.start, s.end))
+                .unwrap_or((0.0, tl.duration()));
+            let field_roi = match req.field_roi.clone() {
+                Some(r) => Some(r),
+                None => {
+                    rep.update(0.55, "Finding the pitch", None, None);
+                    match panorama_core::pitch::detect(&l, &r, &tl, a, b) {
+                        Ok(r) => Some(r),
+                        Err(e) => {
+                            log::warn!("pitch detection failed: {e:#}");
+                            None
+                        }
+                    }
+                }
+            };
             let mut venue = Venue {
                 id: req.venue_id.clone().unwrap_or_else(|| slug(&req.venue_name)),
                 name: req.venue_name.clone(),
                 left_lens: Some(req.left_lens.clone()),
                 right_lens: Some(req.right_lens.clone()),
                 calibration: Some(out.calibration.clone()),
-                field_roi: req.field_roi.clone(),
+                field_roi,
                 full_pitch_views: Vec::new(),
                 video_size: Some((p.target.width, p.target.height)),
+                framing: view::Framing::FitPitch,
+                cylindrical: true,
+                manual: None,
+                framing_confirmed: false,
                 updated: now(),
             };
             for (i, (w, h)) in [(3840u32, 1080u32), (1920, 1080)].into_iter().enumerate() {
-                let v = view::solve_full_pitch(
-                    &out.calibration,
-                    p.target.width,
-                    p.target.height,
-                    &view::SolveOptions {
-                        aspect: w as f32 / h as f32,
-                        field_roi: req.field_roi.clone(),
-                        ..Default::default()
-                    },
-                )?;
-                venue.set_view(w, h, v);
-                rep.update(0.6 + 0.2 * (i + 1) as f64, "Finding the full-pitch view", None, None);
+                venue.resolve_view(w, h)?;
+                rep.update(0.6 + 0.15 * (i + 1) as f64, "Finding the full-pitch view", None, None);
             }
+            rep.update(0.92, "Matching the cameras' colours", None, None);
+            let color = panorama_core::color::compute(&out.calibration, &l, &r, &tl, a, b)
+                .map(|c| c.transfer)
+                .ok();
             let lib = Library::open(lib.root.clone())?;
             lib.save_venue(&venue)?;
             let mut m = lib.load_match(&id)?;
             m.venue_id = Some(venue.id.clone());
+            m.color_match = color;
             m.updated = now();
             lib.save_match(&m)?;
             let mut s = Settings::load(&settings_path);
@@ -684,6 +721,51 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
         }),
     );
     Ok(job)
+}
+
+/// Suggest a field outline from the green area of the pitch.
+#[tauri::command]
+async fn detect_pitch(state: State<'_, AppState>, id: String) -> CmdResult<FieldRoi> {
+    let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
+    let (tl, l, r) = timeline_of(&m).map_err(err)?;
+    let (a, b) = m.suggestion.as_ref().map(|s| (s.start, s.end)).unwrap_or((0.0, tl.duration()));
+    tauri::async_runtime::spawn_blocking(move || panorama_core::pitch::detect(&l, &r, &tl, a, b))
+        .await
+        .map_err(err)?
+        .map_err(|e| format!("Could not find the pitch automatically ({e:#}). Please draw the outline by hand."))
+}
+
+#[derive(Deserialize)]
+struct FramingReq {
+    venue_id: String,
+    framing: view::Framing,
+    cylindrical: bool,
+    manual: Option<(f32, f32, f32)>,
+    confirmed: bool,
+}
+
+/// Change how the full-pitch view is framed; recomputes the default view.
+#[tauri::command]
+async fn set_venue_framing(state: State<'_, AppState>, req: FramingReq) -> CmdResult<Venue> {
+    let lib = state.library().map_err(err)?;
+    let mut v = lib.load_venue(&req.venue_id).map_err(err)?;
+    v.framing = req.framing;
+    v.cylindrical = req.cylindrical;
+    if req.manual.is_some() {
+        v.manual = req.manual;
+    }
+    v.framing_confirmed = req.confirmed;
+    v.full_pitch_views.clear();
+    let mut v = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Venue> {
+        v.resolve_view(3840, 1080)?;
+        Ok(v)
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    v.updated = now();
+    lib.save_venue(&v).map_err(err)?;
+    Ok(v)
 }
 
 #[tauri::command]
@@ -717,6 +799,8 @@ async fn timeline_thumbnails(state: State<'_, AppState>, id: String, count: u32)
                 view: "full".into(),
                 width: 320,
                 venue: None,
+                pose: None,
+                outline: false,
             },
         )
         .await?;
@@ -760,7 +844,7 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
     let m = lib.load_match(&opts.id).map_err(err)?;
     let (tl, l, r) = timeline_of(&m).map_err(err)?;
     let vid = m.venue_id.clone().ok_or("Set up the venue first.")?;
-    let venue = lib.load_venue(&vid).map_err(err)?;
+    let mut venue = lib.load_venue(&vid).map_err(err)?;
     let mut cal = venue.calibration.clone().ok_or("The venue is not calibrated yet.")?;
     cal.sync_offset = tl.offset_frames;
     if cal.field_roi.is_none() {
@@ -820,23 +904,9 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
             (w, h, None)
         };
         let full_pitch = if mode == ViewMode::FullPitch {
-            Some(match venue.view_for(rw, rh).or_else(|| venue.view_for(3840, 1080)) {
-                Some(v) if (v.aspect - rw as f32 / rh as f32).abs() < 0.01 => v,
-                _ => {
-                    let p = m.prepared.as_ref().expect("prepared");
-                    view::solve_full_pitch(
-                        &cal,
-                        p.target.width,
-                        p.target.height,
-                        &view::SolveOptions {
-                            aspect: rw as f32 / rh as f32,
-                            field_roi: cal.field_roi.clone(),
-                            ..Default::default()
-                        },
-                    )
-                    .map_err(err)?
-                }
-            })
+            let v = venue.resolve_view(rw, rh).map_err(err)?;
+            let _ = lib.save_venue(&venue);
+            Some(v)
         } else {
             None
         };
@@ -856,6 +926,9 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
             model: model.clone(),
             max_frames: None,
             pad_to: pad,
+            match_colors: true,
+            broadcast: Default::default(),
+            events: None,
         };
         let lib2 = Library::open(lib.root.clone()).map_err(err)?;
         let mid = m.id.clone();
@@ -1199,6 +1272,8 @@ pub fn run() {
             use_venue,
             start_calibration,
             save_venue_roi,
+            detect_pitch,
+            set_venue_framing,
             timeline_thumbnails,
             set_segments,
             start_export,

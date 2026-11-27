@@ -799,6 +799,18 @@ impl VideoEncoder {
         let encoder_time_base = Rational(fps.1, fps.0);
         enc.set_time_base(encoder_time_base);
 
+        // PANORAMA PATCH (docs/ENGINE_PATCHES.md): tag the output as BT.709
+        // limited range - what the stitch shader produces. Untagged files
+        // are guessed differently by players and can look washed out.
+        // SAFETY: `enc` is a live, not-yet-opened encoder context.
+        unsafe {
+            let c = enc.as_mut_ptr();
+            (*c).color_primaries = ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+            (*c).color_trc = ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            (*c).colorspace = ffmpeg::ffi::AVColorSpace::AVCOL_SPC_BT709;
+            (*c).color_range = ffmpeg::ffi::AVColorRange::AVCOL_RANGE_MPEG;
+        }
+
         // Optional GOP override for callers that need short keyframe
         // intervals (replay-recording fMP4, live streaming). Applied
         // before `open_with` so libx264 / libx265 / etc. pick it up.
