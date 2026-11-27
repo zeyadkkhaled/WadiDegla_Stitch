@@ -506,18 +506,25 @@ mod tests {
     #[test]
     fn undistort_is_identity_without_distortion() {
         let p = CameraParams { width: 1920, height: 1080, fx: 1000.0, fy: 1000.0, cx: 960.0, cy: 540.0, d: [0.0; 4] };
+        // KB4 with zero coefficients is the equidistant fisheye: pixel radius = theta.
         let (x, y) = undistort(&p, 1460.0, 540.0);
-        assert!((x - 0.5f64.atan().tan()).abs() < 1e-6 && y.abs() < 1e-9, "{x} {y}");
+        assert!((x - 0.5f64.tan()).abs() < 1e-6 && y.abs() < 1e-9, "{x} {y}");
     }
 
     #[test]
     fn straight_line_scores_near_zero() {
         let p = CameraParams { width: 1920, height: 1080, fx: 1000.0, fy: 1000.0, cx: 960.0, cy: 540.0, d: [0.0; 4] };
-        let edge: Vec<(f64, f64)> = (0..100).map(|i| (200.0 + i as f64 * 15.0, 300.0 + i as f64 * 0.7)).collect();
-        assert!(line_rms_deg(&edge, &p).unwrap() < 0.01);
-        // A bowed line scores worse.
-        let bowed: Vec<(f64, f64)> = edge.iter().map(|&(x, y)| (x, y + ((x - 960.0) / 300.0).powi(2) * 6.0)).collect();
-        assert!(line_rms_deg(&bowed, &p).unwrap() > 0.05);
+        // A straight world line (pinhole y = -0.25 + 0.02 x), projected through the fisheye.
+        let distort = |x: f64, y: f64| {
+            let r = (x * x + y * y).sqrt();
+            let s = r.atan() / r;
+            (p.cx + p.fx * x * s, p.cy + p.fy * y * s)
+        };
+        let edge: Vec<(f64, f64)> = (0..100).map(|i| -0.7 + i as f64 * 0.014).map(|x| distort(x, -0.25 + 0.02 * x)).collect();
+        assert!(line_rms_deg(&edge, &p).unwrap() < 0.01, "{:?}", line_rms_deg(&edge, &p));
+        // The same pixels judged with a wrong lens model are bowed.
+        let wrong = CameraParams { d: [-0.3, 0.0, 0.0, 0.0], ..p.clone() };
+        assert!(line_rms_deg(&edge, &wrong).unwrap() > 0.05, "{:?}", line_rms_deg(&edge, &wrong));
     }
 
     #[test]
