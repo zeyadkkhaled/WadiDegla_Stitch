@@ -458,3 +458,29 @@ UI test of Parts 3-4 (isolated test copy, CDP): comparison strip (Panini best: e
 handle moved only the left edge (-84.1 -> -76.8 deg, right stays 73.0) and saved it to the venue. Fixed on the way:
 the outline overlay on the preview went through the new fill pass (now rendered without fill), Manual needed a frame
 to start from when none was cached (now the best fitted option), the overview was taller than needed.
+
+## Part 5 - A more elegant Wadi Degla UI (2026-11-27)
+
+- **Brand**: the official crest (`app/assets/club-crest.png`) in the sidebar, splash, Home, About and as the app /
+  installer icon (`npx tauri icon`, square 1024 px copy); colours from the crest: yellow **#FAD900**, near-black
+  **#100F08** (replace v0.2's #E6E23C). `theme.ts` now holds a yellow scale 50-900, warm neutrals 0-950 and
+  success / warning / error colours that sit well next to yellow. The golden gazelle (`GoldenGazelle.png`, already
+  transparent, kept untouched; trimmed copy for use): 6 % watermark on Home and the splash (4.5 % on light), on
+  empty states, pulsing as the busy indicator while preparing / calibrating, and next to the version in About.
+- **Look**: Inter (text) + Outfit (headings) bundled offline (@fontsource), Lucide icons, 16 px cards with 1 px
+  borders and soft shadows, 8 px spacing grid, 180 ms transitions, yellow only for primary actions / highlights
+  (near-black text on yellow; dark olive #6B5A00 for yellow-ish text on light = 6.9:1, WCAG AA).
+- **Three directions** (`docs/design/options/`, Home + Framing at 1366x768): **Floodlight** (charcoal with a faint
+  floodlight glow, glassy cards), **Matchday** (flat near-black, yellow sidebar, yellow top rule on cards),
+  **Pitchside** (light, white cards, black sidebar). **Chosen: Floodlight** - the pitch images and the yellow
+  actions stand out and nothing competes with them (elegant), yellow + crest + gazelle carry the club colour
+  (colourful), and the dark base keeps long editing sessions calm and readable (clear). Matchday's full yellow
+  sidebar is the most colourful but loud on every screen; Pitchside is clear but washes out the club identity.
+  All three stay selectable (Settings > Design), each in dark or light.
+- **Screens**: Home (crest hero with the one big New match, recent matches as cards with thumbnail, teams, date and
+  status, disk space, update status, tips), wizard step indicator with icons and done ticks, Framing (projection
+  comparison strip, overview with handles, sliders panel, fill styles), Export grouped into Basic and Advanced (video
+  format / frame rate / sound / clips / custom quality folded away) with predicted size and time, Library cards with
+  status, Settings (design, appearance), About. "What's new" renders the release notes as a list (was raw Markdown).
+- Checked every screen at 1366x768 and 1920x1080 in dark and light (CDP emulation; the driver now sets the size in
+  the same DevTools session as the capture). All text in `strings.ts`.

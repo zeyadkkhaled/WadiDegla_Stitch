@@ -3,6 +3,23 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
+## 0.3.0
+
+- **Frame each end of the pitch on its own.** The near side no longer has to zoom out to fit the far corner on the
+  other side: Fit pitch now uses an off-centre frame, so both goals fit without the huge stretching.
+- **New Panini projection** (default when it fits best): straight vertical lines and much less stretching at the
+  ends. A comparison of Panini / Curved / Flat shows which fits your pitch best.
+- **No more black areas** in any mode, Manual included: the sky continues smoothly above, a soft blur of the
+  nearest picture fills the rest. Or choose blur, a solid colour, or crop to the pitch.
+- **Manual framing on an overview** of the whole panorama: drag the left and right edges separately, move the
+  picture up or down.
+- **Phone and lens detected per camera**: read from the video when the phone wrote its model, otherwise found by
+  testing likely lenses during calibration. Change it with one click.
+- **Much better field-outline editor**: drag and add points anywhere, delete points, move the whole outline, undo /
+  redo, zoom in, snap to the pitch edge. Editing the outline no longer needs a new calibration.
+- **Per-camera fine-tuning**: horizon, exposure, colours, seam position and blend.
+- **New Wadi Degla look**: the club crest and golden gazelle, crest colours, new Home screen, icons, light theme.
+
 ## 0.2.0
 
 - **Whole pitch in the picture**: new curved view shows both goals and all corners (about 155 degrees instead of
