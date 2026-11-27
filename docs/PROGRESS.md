@@ -484,3 +484,14 @@ to start from when none was cached (now the best fitted option), the overview wa
   status, Settings (design, appearance), About. "What's new" renders the release notes as a list (was raw Markdown).
 - Checked every screen at 1366x768 and 1920x1080 in dark and light (CDP emulation; the driver now sets the size in
   the same DevTools session as the capture). All text in `strings.ts`.
+
+## Part 6 - Release v0.3.0 and clean-up (2026-11-27)
+
+- `v0.3.0` built by GitHub Actions (Windows, macOS arm64 / x86_64, all green) and published to the public repo by
+  CI itself (RELEASES_TOKEN): https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/tag/v0.3.0
+- Update feed `latest.json` = 0.3.0 with analyst-friendly "What's new" (shown as a list now); the Windows installer's
+  signature verifies with the public key built into v0.2.0, which polls the same feed. Your installed copy is
+  v0.2.0 (so the v0.1.1 -> v0.2.0 auto-update worked); the v0.2.0 -> v0.3.0 click is yours (not done by me).
+- User guide (`docs/USER_GUIDE.md`) with v0.3 screenshots, `docs/RECORDING_GUIDE.md` (per-phone lens detection, both
+  phones on 1x, keep the near touchline in view).
+- Clean-up: see `docs/CLEANUP.md` (round 3): 1.9 GB freed; C: 11 GB free, D: 63 GB free.
