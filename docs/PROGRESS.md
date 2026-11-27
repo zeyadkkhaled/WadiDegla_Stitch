@@ -495,3 +495,5 @@ to start from when none was cached (now the best fitted option), the overview wa
 - User guide (`docs/USER_GUIDE.md`) with v0.3 screenshots, `docs/RECORDING_GUIDE.md` (per-phone lens detection, both
   phones on 1x, keep the near touchline in view).
 - Clean-up: see `docs/CLEANUP.md` (round 3): 1.9 GB freed; C: 11 GB free, D: 63 GB free.
+
+Confirmed by the user (2026-11-27): the installed v0.2.0 offered v0.3.0 and updated itself - auto-update works end to end.
