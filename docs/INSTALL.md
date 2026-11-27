@@ -37,7 +37,9 @@ If the Start menu entry is blocked by antivirus, right-click the installer → *
 ## What the computer needs
 
 - A graphics card from the last ~6 years (NVIDIA, AMD, Intel or Apple). The app does the stitching on the graphics card. Keep the graphics driver up to date.
-- **Free disk space: at least 30 GB** while processing a full match (converted copies of both recordings + the finished video). The app warns at start-up when there is less.
+- **Free disk space: about 30 GB** while preparing a full half (converted copies of both recordings). They are deleted
+  after export; a finished half at Standard quality is about 1.7 GB. The app warns when space is low and, on a new
+  install, puts its folders on the drive with the most free space.
 - 8 GB of memory or more.
 
 The app checks all of this at start-up (Settings → System check shows the details).
@@ -51,4 +53,6 @@ The app checks for updates when it starts (can be switched off in Settings) and 
 - Windows: Settings → Apps → Panorama Studio → Uninstall.
 - macOS: drag the app from Applications to the Bin.
 
-Your match projects stay in `Documents/Panorama Studio` and exported videos in `Videos/Panorama Studio` (both can be changed in Settings). Delete these folders if you no longer need them.
+Your match projects and exported videos stay where Settings shows them (by default `Documents/Panorama Studio` and
+`Videos/Panorama Studio`, or `<drive>:\Panorama Studio\Library` and `...\Videos` on the drive with the most free
+space). Delete these folders if you no longer need them.

@@ -1,5 +1,17 @@
 # How to publish an update
 
+## Quick version (6 steps)
+
+1. Add a `## X.Y.Z` section at the top of `CHANGELOG.md` (these lines are the app's "What's new").
+2. `git commit -am "Release X.Y.Z"` and `git push`.
+3. `git tag vX.Y.Z` and `git push origin vX.Y.Z` (use `vX.Y.Z-beta.1` for the Beta channel only).
+4. Wait ~25 min: GitHub → Actions → **Release** must turn green.
+5. Check https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases - the new version with `.exe`, `.dmg`
+   and `latest.json`. (If the build log warns "RELEASES_TOKEN not set": `bash scripts/mirror-release.sh vX.Y.Z`.)
+6. Start the installed app: "Update available" appears within seconds → **Install and restart**.
+
+The details of each step follow.
+
 Releases are built by GitHub Actions (`.github/workflows/release.yml`) when you push a version tag.
 You never build installers by hand.
 
@@ -97,4 +109,4 @@ Once signed, remove the "Run anyway / right-click → Open" sections from `docs/
 git subtree pull --prefix engine https://github.com/reco-project/video-stitcher.git main --squash
 ```
 
-Then re-apply anything listed in `docs/ENGINE_PATCHES.md` (currently nothing), build, run `scripts/run_all.ps1`, and release.
+Then re-apply the patches listed in `docs/ENGINE_PATCHES.md` (search for `PANORAMA PATCH`), build, run `scripts/run_all.ps1`, and release.
