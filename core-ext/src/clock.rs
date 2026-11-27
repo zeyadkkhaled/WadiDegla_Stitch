@@ -353,6 +353,15 @@ pub fn preview_on_rgb(o: &ClockOptions, img: &mut image::RgbImage, t: f64) {
     }
 }
 
+/// Draw the bug on a JPEG (Export preview); returns a new JPEG.
+pub fn overlay_jpeg(jpeg: &[u8], o: &ClockOptions, t: f64) -> anyhow::Result<Vec<u8>> {
+    let mut img = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)?.to_rgb8();
+    preview_on_rgb(o, &mut img, t);
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&img)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

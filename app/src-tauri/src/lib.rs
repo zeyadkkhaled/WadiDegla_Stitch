@@ -467,6 +467,29 @@ struct PreviewReq {
     /// Draw the field outline over the picture.
     #[serde(default)]
     outline: bool,
+    /// Draw this match clock / score bug (Export preview).
+    #[serde(default)]
+    clock: Option<panorama_core::clock::ClockOptions>,
+}
+
+/// Burn the score bug into a preview data URL.
+fn clock_on_data_url(url: &str, clock: &panorama_core::clock::ClockOptions, t: f64) -> anyhow::Result<String> {
+    use base64::Engine;
+    let b64 = url.split_once(',').map(|(_, b)| b).unwrap_or(url);
+    let jpeg = base64::engine::general_purpose::STANDARD.decode(b64)?;
+    let out = panorama_core::clock::overlay_jpeg(&jpeg, clock, t)?;
+    Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+}
+
+/// Save the match clock / score bug settings.
+#[tauri::command]
+fn save_clock(state: State<AppState>, id: String, clock: panorama_core::clock::ClockOptions) -> CmdResult<MatchProject> {
+    let lib = state.library().map_err(err)?;
+    let mut m = lib.load_match(&id).map_err(err)?;
+    m.clock = Some(clock);
+    m.updated = now();
+    lib.save_match(&m).map_err(err)?;
+    Ok(m)
 }
 
 #[derive(Serialize)]
@@ -540,7 +563,10 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
         outline: if req.outline { venue.field_roi.clone() } else { None },
     };
     let t = req.t.map(|t| t.clamp(0.0, (tl.duration() - 0.1).max(0.0)));
-    let (image, t) = state.preview.stitched(spec, t, req.step, pose).map_err(err)?;
+    let (mut image, t) = state.preview.stitched(spec, t, req.step, pose).map_err(err)?;
+    if let Some(c) = &req.clock {
+        image = clock_on_data_url(&image, c, t).map_err(err)?;
+    }
     Ok(PreviewFrame {
         image,
         t,
@@ -819,6 +845,7 @@ async fn timeline_thumbnails(state: State<'_, AppState>, id: String, count: u32)
                 venue: None,
                 pose: None,
                 outline: false,
+                clock: None,
             },
         )
         .await?;
@@ -1606,6 +1633,7 @@ pub fn run() {
             set_segments,
             start_export,
             ai_status,
+            save_clock,
             estimate_export,
             match_space,
             clean_match,

@@ -286,3 +286,15 @@ Calibration (60 s of the full half, 3840x1080, NVENC; SSIM vs a near-lossless q9
 
 Full half, Standard: 34:45 of overlap -> **1.20 GB (4.4 Mbit/s, = 1.55 GB per 45 min), 349 s at 179 fps**, BT.709
 tagged. v0.1 would have written ~5.3 GB for the same part. Frame: `docs/quality/full_v02_standard_hevc.jpg`.
+
+## Part 5 - Match clock (2026-11-27)
+
+- Optional (off by default) TV-style score bug: team short names, score, clock, Wadi Degla black / yellow with a
+  yellow underline. Position (4 corners), size and opacity; preview on a real stitched frame in Export.
+- Clock modes: 00:00 at the detected kick-off, or "at video time X the clock reads Y". Second half restarts at the
+  half length (default 45:00, custom half length for youth games). Stops at the half length and shows added time:
+  "45:00 +1", "90:00 +2". Works across a half-time cut because every frame is mapped back to the match timeline.
+- Burned in **during the render pass** (engine patch 5: an NV12 overlay callback before encoding, CPU blend of a
+  cached bug image, ~1 ms per frame); letterbox / frame-rate passes keep it. Font: DejaVu Sans (bundled, licence in
+  `core-ext/assets/fonts/`).
+- Tested on the full half across 45:00 with a 25 fps output: `docs/clock/bug_44-52.png`, `docs/clock/bug_45-00_plus1.png`.

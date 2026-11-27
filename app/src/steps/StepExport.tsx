@@ -5,6 +5,7 @@ import {
   fmtBytes,
   fmtTime,
   type AiDiagnostics,
+  type ClockOptions,
   type ExportEstimate,
   type Follow,
   type MatchProject,
@@ -14,6 +15,7 @@ import { t } from "../strings";
 import { useStore } from "../store";
 import { ErrorBox, Section, Spinner } from "../components/ui";
 import JobList from "../components/JobList";
+import ClockPanel, { defaultClock } from "../components/ClockPanel";
 
 // [width, height, label]. Height 0 = custom width (32:9).
 const FULL_SIZES: [number, number, string][] = [
@@ -53,6 +55,7 @@ export default function StepExport({ m }: { m: MatchProject }) {
   const [ai, setAi] = useState<AiDiagnostics | null | undefined>(undefined);
   const [est, setEst] = useState<ExportEstimate | null>(null);
   const [estimating, setEstimating] = useState(false);
+  const [clock, setClock] = useState<ClockOptions>(() => m.clock ?? defaultClock(m));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -105,6 +108,7 @@ export default function StepExport({ m }: { m: MatchProject }) {
     setBusy(true);
     setError(null);
     try {
+      await api.saveClock(m.id, clock);
       await api.startExport(opts(preview, only));
     } catch (e) {
       setError(errText(e));
@@ -273,6 +277,8 @@ export default function StepExport({ m }: { m: MatchProject }) {
           )}
         </div>
       </Section>
+
+      <ClockPanel m={m} clock={clock} onChange={setClock} />
 
       <Section
         title={t.export.estimate}

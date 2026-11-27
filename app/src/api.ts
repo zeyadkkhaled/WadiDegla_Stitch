@@ -71,6 +71,7 @@ export type MatchProject = {
   suggestion: Suggestion | null;
   segments: Segment[];
   main_parts: number | null;
+  clock: ClockOptions | null;
   /** Set by the backend: working videos were cleaned up. */
   work_missing?: boolean;
   exports: ExportRecord[];
@@ -172,7 +173,9 @@ export const api = {
     venue?: Venue | null;
     pose?: Pose | null;
     outline?: boolean;
+    clock?: ClockOptions | null;
   }) => invoke<PreviewFrame>("stitched_frame", { req }),
+  saveClock: (id: string, clock: ClockOptions) => invoke<MatchProject>("save_clock", { id, clock }),
   detectPitch: (id: string) => invoke<FieldRoi>("detect_pitch", { id }),
   setVenueFraming: (req: { venue_id: string; framing: Framing; cylindrical: boolean; manual: [number, number, number] | null; confirmed: boolean }) =>
     invoke<Venue>("set_venue_framing", { req }),
@@ -261,4 +264,24 @@ export interface ExportOpts {
   fps_out?: number | null;
   audio?: boolean;
   separate_clips?: boolean;
+}
+
+export type Corner = "top_left" | "top_right" | "bottom_left" | "bottom_right";
+export interface ClockAnchor {
+  t: number;
+  reading: number;
+}
+export interface ClockOptions {
+  enabled: boolean;
+  first: ClockAnchor | null;
+  second: ClockAnchor | null;
+  half_minutes: number;
+  home: string;
+  away: string;
+  home_score: number;
+  away_score: number;
+  show_score: boolean;
+  corner: Corner;
+  scale: number;
+  opacity: number;
 }
