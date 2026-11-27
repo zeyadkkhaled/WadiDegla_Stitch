@@ -5,6 +5,7 @@
 //   shot <file.png>                screenshot of the window
 //   click "<button text>"          click the first visible button containing the text
 //   invoke <cmd> '<json args>'     call a Tauri command, print JSON result
+//   size <w> <h>                   emulate a window size (0 0 resets)
 import { writeFileSync } from "node:fs";
 
 const port = process.env.CDP_PORT || 9222;
@@ -51,6 +52,12 @@ try {
     const r = await c.send("Page.captureScreenshot", { format: "png" });
     writeFileSync(a1, Buffer.from(r.data, "base64"));
     console.log("saved", a1);
+  } else if (cmd === "size") {
+    // Emulate a window size (CSS px), e.g. size 1366 768; "size 0 0" resets.
+    const [w, h] = [Number(a1), Number(a2)];
+    if (w > 0) await c.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+    else await c.send("Emulation.clearDeviceMetricsOverride");
+    console.log("size", w, h);
   } else if (cmd === "click") {
     const ok = await evaluate(
       c,

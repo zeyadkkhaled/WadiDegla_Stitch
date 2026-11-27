@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api, type JobInfo, type Settings } from "./api";
 
 export type Route =
+  | { page: "home" }
+  | { page: "tips" }
   | { page: "library" }
   | { page: "new" }
   | { page: "match"; id: string; step?: number }
@@ -23,7 +25,7 @@ type Store = {
 const Ctx = createContext<Store | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [route, setRoute] = useState<Route>({ page: "library" });
+  const [route, setRoute] = useState<Route>({ page: "home" });
   const [jobs, setJobs] = useState<JobInfo[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [jobsVersion, setJobsVersion] = useState(0);

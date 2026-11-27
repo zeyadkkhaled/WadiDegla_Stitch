@@ -34,6 +34,10 @@ pub struct Settings {
     /// Keep the prepared working videos after export (off: deleted to save
     /// space and re-created when needed).
     pub keep_intermediates: bool,
+    /// The Recording tips screen was shown once.
+    pub tips_seen: bool,
+    /// "dark" | "light".
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -63,6 +67,8 @@ impl Default for Settings {
             last_lens_query: None,
             model_path: None,
             keep_intermediates: false,
+            tips_seen: false,
+            theme: "dark".into(),
         }
     }
 }

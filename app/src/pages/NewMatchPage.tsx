@@ -1,3 +1,4 @@
+import FootageWarnings from "../components/FootageWarnings";
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -176,7 +177,12 @@ export default function NewMatchPage() {
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-semibold">{t.files.title}</h1>
-        <p className="mt-1 max-w-3xl text-sm text-muted">{t.files.intro}</p>
+        <p className="mt-1 max-w-3xl text-sm text-muted">
+          {t.files.intro}{" "}
+          <button className="text-accent hover:underline" onClick={() => go({ page: "tips" })}>
+            {t.tips.link}
+          </button>
+        </p>
       </div>
       <div className="grid grid-cols-2 gap-4">
         <SideBox
@@ -218,6 +224,7 @@ export default function NewMatchPage() {
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={home && away ? `${home} vs ${away}` : "optional"} />
         </div>
       </div>
+      <FootageWarnings left={leftInfo} right={rightInfo} />
       {error && <ErrorBox message={error.m} details={error.d} onClose={() => setError(null)} />}
       <div className="flex justify-end">
         <button className="btn btn-primary" disabled={busy || !left.length || !right.length} onClick={create}>

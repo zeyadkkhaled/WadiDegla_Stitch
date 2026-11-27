@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Club logo placeholder">
+  <!-- PLACEHOLDER. Replace this file with the official Wadi Degla SC logo (SVG, square). See docs/QUESTIONS.md. -->
+  <path d="M32 3 L57 12 V32 C57 46 46 56 32 61 C18 56 7 46 7 32 V12 Z" fill="#0e0e0e" stroke="#E6E23C" stroke-width="3"/>
+  <text x="32" y="40" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#E6E23C">WD</text>
+</svg>

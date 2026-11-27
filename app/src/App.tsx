@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { theme } from "./theme";
+import { applyTheme, theme } from "./theme";
+import clubLogo from "../assets/club-logo.svg";
 import { t } from "./strings";
 import { useStore, type Route } from "./store";
 import { api, type CheckItem, type UpdateInfo } from "./api";
@@ -9,6 +10,8 @@ import MatchPage from "./pages/MatchPage";
 import JobsPage from "./pages/JobsPage";
 import SettingsPage from "./pages/SettingsPage";
 import AboutPage from "./pages/AboutPage";
+import HomePage from "./pages/HomePage";
+import TipsPage from "./pages/TipsPage";
 import UpdateDialog from "./components/UpdateDialog";
 
 function NavItem({ label, active, onClick, badge }: { label: string; active: boolean; onClick: () => void; badge?: number }) {
@@ -26,7 +29,27 @@ function NavItem({ label, active, onClick, badge }: { label: string; active: boo
 }
 
 export default function App() {
-  const { route, go, jobs, settings } = useStore();
+  const { route, go, jobs, settings, reloadSettings } = useStore();
+  const [splash, setSplash] = useState(true);
+  useEffect(() => {
+    const id = setTimeout(() => setSplash(false), 1200);
+    return () => clearTimeout(id);
+  }, []);
+
+  // Theme + text direction (RTL-ready: Arabic would flip the layout).
+  useEffect(() => {
+    applyTheme(settings?.theme === "light" ? "light" : "dark");
+    document.documentElement.dir = settings?.language === "ar" ? "rtl" : "ltr";
+  }, [settings?.theme, settings?.language]);
+
+  // First launch: show the recording tips once.
+  useEffect(() => {
+    if (settings && !settings.tips_seen) {
+      go({ page: "tips" });
+      api.saveSettings({ ...settings, tips_seen: true }).then(reloadSettings).catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings?.tips_seen]);
   const [problems, setProblems] = useState<CheckItem[]>([]);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const active = jobs.filter((j) => j.status === "running" || j.status === "queued").length;
@@ -54,16 +77,21 @@ export default function App() {
     <div className="flex h-full">
       <aside className="flex w-56 shrink-0 flex-col border-r border-line bg-panel p-3">
         <div className="mb-6 flex items-center gap-2 px-2 pt-2">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent font-bold text-accent-text">{theme.logo}</div>
-          <div className="text-sm font-semibold leading-tight">{theme.appName}</div>
+          <img src={clubLogo} alt="" className="h-9 w-9" />
+          <div className="leading-tight">
+            <div className="text-sm font-semibold">{theme.appName}</div>
+            <div className="text-[11px] text-muted">{theme.club}</div>
+          </div>
         </div>
         <button className="btn btn-primary mb-4 w-full" onClick={() => go({ page: "new" })}>
           + {t.nav.newMatch}
         </button>
         <nav className="space-y-1">
+          <NavItem label={t.nav.home} active={is("home")} onClick={() => go({ page: "home" })} />
           <NavItem label={t.nav.library} active={is("library") || is("match")} onClick={() => go({ page: "library" })} />
           <NavItem label={t.nav.jobs} active={is("jobs")} onClick={() => go({ page: "jobs" })} badge={active} />
           <NavItem label={t.nav.settings} active={is("settings")} onClick={() => go({ page: "settings" })} />
+          <NavItem label={t.nav.tips} active={is("tips")} onClick={() => go({ page: "tips" })} />
           <NavItem label={t.nav.about} active={is("about")} onClick={() => go({ page: "about" })} />
         </nav>
         <div className="mt-auto px-2 text-xs text-muted">{theme.tagline}</div>
@@ -83,6 +111,8 @@ export default function App() {
           </div>
         )}
         <div className="mx-auto max-w-6xl p-6">
+          {route.page === "home" && <HomePage />}
+          {route.page === "tips" && <TipsPage />}
           {route.page === "library" && <LibraryPage />}
           {route.page === "new" && <NewMatchPage />}
           {route.page === "match" && <MatchPage id={route.id} initialStep={route.step} />}
@@ -92,6 +122,13 @@ export default function App() {
         </div>
       </main>
       {update && <UpdateDialog info={update} onClose={() => setUpdate(null)} />}
+      {splash && (
+        <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center gap-3 bg-bg" onClick={() => setSplash(false)}>
+          <img src={clubLogo} alt="" className="h-24 w-24" />
+          <div className="text-2xl font-semibold">{theme.appName}</div>
+          <div className="text-sm text-muted">{theme.club}</div>
+        </div>
+      )}
     </div>
   );
 }

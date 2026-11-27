@@ -1,3 +1,5 @@
+import FootageWarnings from "../components/FootageWarnings";
+import { t } from "../strings";
 import { fmtTime, type MatchProject } from "../api";
 import { Section } from "../components/ui";
 
@@ -10,7 +12,7 @@ export default function StepVideos({ m, onNext, onRetry, busy }: { m: MatchProje
           const files = side === "left" ? m.left_files : m.right_files;
           const prep = p ? (side === "left" ? p.left : p.right) : null;
           return (
-            <Section key={side} title={side === "left" ? "Left camera" : "Right camera"}>
+            <Section key={side} title={side === "left" ? t.files.left : t.files.right}>
               <ul className="space-y-1 text-sm">
                 {files.map((f) => (
                   <li key={f} className="truncate" title={f}>
@@ -29,6 +31,7 @@ export default function StepVideos({ m, onNext, onRetry, busy }: { m: MatchProje
           );
         })}
       </div>
+      {m.sync && <FootageWarnings id={m.id} />}
       {p && p.notes.length > 0 && (
         <Section title="What we did">
           <ul className="list-disc pl-5 text-sm text-muted">

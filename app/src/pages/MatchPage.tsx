@@ -33,7 +33,9 @@ export default function MatchPage({ id, initialStep }: { id: string; initialStep
 
   const myJobs = jobs.filter((j) => j.match_id === id);
   const running = myJobs.find((j) => (j.status === "running" || j.status === "queued") && j.kind !== "export");
-  const failed = [...myJobs].reverse().find((j) => j.status === "failed" && j.kind !== "export");
+  // Only the latest non-export job counts: an older failure that was retried successfully is history.
+  const lastJob = [...myJobs].reverse().find((j) => j.kind !== "export");
+  const failed = lastJob?.status === "failed" ? lastJob : undefined;
 
   if (!m) return error ? <ErrorBox message={error} /> : <Spinner />;
 

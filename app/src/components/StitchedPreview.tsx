@@ -1,3 +1,4 @@
+import { t as tr } from "../strings";
 import { useEffect, useRef, useState } from "react";
 import { api, errText, fmtTime, type Pose } from "../api";
 import { ErrorBox, Spinner } from "./ui";
@@ -66,6 +67,26 @@ export default function StitchedPreview({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing]);
 
+  // Keyboard: space = play / pause, left / right = one frame (when not typing).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      if (e.key === " ") {
+        e.preventDefault();
+        setPlaying((p) => !p);
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        setPlaying(false);
+        const nt = Math.max(0, Math.min(dur || 0, t + (e.key === "ArrowRight" ? 1 : -1) / 30));
+        load(nt, null).catch((er) => setError(errText(er)));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t, dur, view, pose?.yaw, pose?.pitch, pose?.fov]);
+
   return (
     <div>
       <div className="mb-2 flex items-center gap-2">
@@ -76,13 +97,14 @@ export default function StitchedPreview({
               className={`rounded-md px-3 py-1 ${view === v ? "bg-panel2 text-ink" : "text-muted"}`}
               onClick={() => setView(v)}
             >
-              {v === "full" ? "Full pitch" : "Raw stitch (16:9)"}
+              {v === "full" ? tr.player.full : tr.player.wide}
             </button>
           ))}
         </div>
         <button className="btn btn-sm" onClick={() => setPlaying((p) => !p)}>
-          {playing ? "❚❚ Pause" : "▶ Play"}
+          {playing ? `❚❚ ${tr.player.pause}` : `▶ ${tr.player.play}`}
         </button>
+        <span className="ml-auto text-xs text-muted">{tr.player.keys}</span>
         <span className="text-xs tabular-nums text-muted">
           {fmtTime(t)} / {fmtTime(dur)}
         </span>

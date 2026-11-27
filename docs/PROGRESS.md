@@ -298,3 +298,28 @@ tagged. v0.1 would have written ~5.3 GB for the same part. Frame: `docs/quality/
   cached bug image, ~1 ms per frame); letterbox / frame-rate passes keep it. Font: DejaVu Sans (bundled, licence in
   `core-ext/assets/fonts/`).
 - Tested on the full half across 45:00 with a 25 fps output: `docs/clock/bug_44-52.png`, `docs/clock/bug_45-00_plus1.png`.
+
+## Part 7 - Recording tips and footage checks (2026-11-27)
+
+- **Recording tips** screen (8 tips): opens on first launch, from Home, the sidebar and New match.
+  One-page version: `docs/RECORDING_GUIDE.md`.
+- **Footage notes** (`checks.rs`, never blocking, each with "why it matters"): phones started > 30 s apart,
+  different size / frame rate / codec, HDR / Dolby Vision, <= 720p, rotated, 0.5x ultra-wide lens (35 mm-equivalent
+  focal tag), recording shorter than a half, low disk space. Shown on New match as soon as both sides are added and
+  on the Videos step (with the sync result). Short test pair: "recorded differently" (2548x1436 vs 2556x1438) -
+  correct.
+
+## Part 8 - Wadi Degla look and usability (2026-11-27)
+
+- Club yellow **#E6E23C** sampled from the boards in the footage (noted in `app/src/theme.ts`, same in the clock),
+  black / near-black panels; placeholder shield `app/assets/club-logo.svg` (official logo requested in QUESTIONS).
+- Name stays "Panorama Studio", with "for Wadi Degla SC" in the sidebar, splash, Home and About.
+- **Home** screen: big New match, recent matches, disk space for videos and working files, Recording tips.
+- Step indicator, wider previews, empty states, tooltips on export options; **light theme** (Settings > Appearance;
+  yellow text switches to a dark olive for contrast); shortcuts **space** = play / pause, **left / right** = one
+  frame in the stitched preview; strings in `strings.ts`; `dir="rtl"` switch ready for Arabic.
+- Tested end to end in a separate test copy (`PANO_TEST_PROFILE`, CDP) on the short pair: tips -> home -> new match
+  -> sync -> auto-calibrate -> framing (fit / curved, outline) -> trim (typed times) -> export with clock, size
+  prediction 17 MB vs real 18.9 MB, working files removed after export (also while a preview had them open) and
+  re-created automatically by the next export (identical output). Screens checked in a ~1360x860 window, dark and
+  light: `docs/screenshots/v0.2/`. Fixed on the way: a stale "Something went wrong" from an earlier failed job.

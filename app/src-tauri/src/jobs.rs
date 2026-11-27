@@ -194,6 +194,12 @@ impl Queue {
     }
 
     /// Is anything queued or running?
+    /// Drop finished jobs of a match (after it was deleted).
+    pub fn forget_match(&self, match_id: &str) {
+        self.jobs.lock().unwrap().retain(|j| j.match_id != match_id || matches!(j.status, Status::Queued | Status::Running));
+    }
+
+    /// Is any job queued or running?
     pub fn busy(&self) -> bool {
         self.jobs
             .lock()

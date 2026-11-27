@@ -66,3 +66,8 @@ textarea {
     @apply inline-flex items-center rounded-full border border-line px-2 py-0.5 text-xs text-muted;
   }
 }
+
+/* Light theme: club yellow is too pale for text on white. */
+[data-theme="light"] .text-accent {
+  color: var(--accent-ink);
+}

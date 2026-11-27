@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type AppInfo } from "../api";
 import { theme } from "../theme";
+import clubLogo from "../../assets/club-logo.svg";
 import { Section } from "../components/ui";
 
 const NOTICES = [
@@ -31,9 +32,10 @@ export default function AboutPage() {
   return (
     <div className="space-y-5">
       <div className="flex items-center gap-4">
-        <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-accent text-xl font-bold text-accent-text">{theme.logo}</div>
+        <img src={clubLogo} alt="" className="h-14 w-14" />
         <div>
           <h1 className="text-2xl font-semibold">{theme.appName}</h1>
+          <div className="text-sm">{theme.club}</div>
           <div className="text-sm text-muted">
             Version {info?.version} · engine {info?.engine_version} · {info?.lens_profiles} lens profiles
           </div>

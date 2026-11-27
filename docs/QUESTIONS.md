@@ -24,3 +24,19 @@ Each item: the question, the default chosen so work could continue.
    `work/` (scratch), and the ~1 GB of AVIF test images cargo checked out with a reco dependency under
    `D:\dev\cargo\git\checkouts\mp4parse-rust-*\*\mp4parse\av1-avif` and `...\link-u-avif-sample-images`
    (a safety check stopped me from deleting those myself).
+
+## Round 2 (v0.2)
+
+8. **Club logo.** `app/assets/club-logo.svg` is a placeholder shield ("WD" in club yellow). Please send the official
+   Wadi Degla SC logo (SVG or a large PNG, square) - I did not download it. Replace the file and rebuild; it is used in
+   the sidebar, Home, About and the splash screen.
+9. **Club yellow.** Sampled from the boards in the footage: `#E6E23C` (noted in `app/src/theme.ts`, also used by the
+   match clock). If the club has an official colour code, put it there.
+10. **Order of parts 6-8.** I finished Parts 7 (recording tips, footage checks) and 8 (look and usability) before
+    tagging v0.2.0 (Part 6), so the installed v0.1.1 gets one update with everything instead of two.
+11. **Broadcast: the ball.** The ball is detected in ~8 % of frames on the full match (never on the short pair):
+    at panorama resolution it is only a few pixels. "Follow: Ball" therefore mostly follows the players. Tiled
+    detection is in BACKLOG; tell me if ball-following matters more than speed.
+12. **Default folders.** New installs put videos and working files on the drive with the most free space. Your
+    existing settings are not changed: if your library is on C:, move it in Settings (Library folder) to D:.
+13. **Frame rate 25 / 30.** Changing the frame rate uses one extra GPU encode pass after the render (same quality).

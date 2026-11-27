@@ -141,6 +141,8 @@ export type Settings = {
   last_lens_query: string | null;
   model_path: string | null;
   keep_intermediates: boolean;
+  tips_seen: boolean;
+  theme: "dark" | "light";
 };
 
 export type CheckItem = { name: string; ok: boolean; level: "ok" | "warn" | "error"; detail: string; advice: string | null };
@@ -175,6 +177,9 @@ export const api = {
     outline?: boolean;
     clock?: ClockOptions | null;
   }) => invoke<PreviewFrame>("stitched_frame", { req }),
+  footageWarnings: (left: VideoInfo[], right: VideoInfo[], id: string | null) =>
+    invoke<FootageWarning[]>("footage_warnings", { left, right, id }),
+  diskStatus: () => invoke<DiskStatus>("disk_status"),
   saveClock: (id: string, clock: ClockOptions) => invoke<MatchProject>("save_clock", { id, clock }),
   detectPitch: (id: string) => invoke<FieldRoi>("detect_pitch", { id }),
   setVenueFraming: (req: { venue_id: string; framing: Framing; cylindrical: boolean; manual: [number, number, number] | null; confirmed: boolean }) =>
@@ -284,4 +289,18 @@ export interface ClockOptions {
   corner: Corner;
   scale: number;
   opacity: number;
+}
+
+export interface FootageWarning {
+  code: string;
+  title: string;
+  detail: string;
+  why: string;
+}
+export interface DiskStatus {
+  library_dir: string;
+  library_free: number | null;
+  output_dir: string;
+  output_free: number | null;
+  work_bytes: number;
 }

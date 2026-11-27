@@ -68,6 +68,13 @@ export default function SettingsPage() {
               <option value="en">English</option>
             </select>
           </div>
+          <div>
+            <label className="label">{t.settings.theme}</label>
+            <select className="input" value={s.theme} onChange={(e) => setS({ ...s, theme: e.target.value as "dark" | "light" })}>
+              <option value="dark">{t.settings.dark}</option>
+              <option value="light">{t.settings.light}</option>
+            </select>
+          </div>
         </div>
         <label className="mt-4 flex items-start gap-3 text-sm" title={t.settings.keepWorkHelp}>
           <input

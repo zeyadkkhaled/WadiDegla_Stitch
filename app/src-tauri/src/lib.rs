@@ -299,7 +299,10 @@ fn delete_match(state: State<AppState>, id: String, delete_exports: bool) -> Cmd
             let _ = std::fs::remove_file(e.path);
         }
     }
-    lib.delete_match(&id).map_err(err)
+    lib.delete_match(&id).map_err(err)?;
+    // Forget finished jobs of the deleted match (a new match may reuse the id).
+    state.queue.forget_match(&id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1114,7 +1117,17 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
                 lib2.save_match(&m)?;
                 // Free the working videos once the last export of this match is done.
                 if !keep_work && !rep.others_pending(&mid, "export") {
-                    match lib2.clean_work(&mid) {
+                    // The preview may hold the working videos open (Windows locks them).
+                    rep.app().state::<AppState>().preview.close();
+                    let mut result = lib2.clean_work(&mid);
+                    for _ in 0..10 {
+                        if result.is_ok() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        result = lib2.clean_work(&mid);
+                    }
+                    match result {
                         Ok(n) => log::info!("removed working files of {mid}: {:.1} GB", n as f64 / 1e9),
                         Err(e) => log::warn!("could not remove working files of {mid}: {e}"),
                     }
@@ -1374,6 +1387,53 @@ fn start_reprepare(app: AppHandle, state: State<AppState>, id: String) -> CmdRes
     ))
 }
 
+/// Friendly warnings about the recordings (never blocking).
+#[tauri::command]
+async fn footage_warnings(
+    state: State<'_, AppState>,
+    left: Vec<media::VideoInfo>,
+    right: Vec<media::VideoInfo>,
+    id: Option<String>,
+) -> CmdResult<Vec<panorama_core::checks::FootageWarning>> {
+    let lib = state.library().map_err(err)?;
+    let m = id.as_ref().and_then(|i| lib.load_match(i).ok());
+    let (left, right) = match &m {
+        Some(m) if left.is_empty() => {
+            let probe = |files: &Vec<PathBuf>| files.iter().filter_map(|p| media::probe(p).ok()).collect::<Vec<_>>();
+            let (lf, rf) = (m.left_files.clone(), m.right_files.clone());
+            tauri::async_runtime::spawn_blocking(move || (probe(&lf), probe(&rf))).await.map_err(err)?
+        }
+        _ => (left, right),
+    };
+    let sync = m.as_ref().and_then(|m| m.sync.clone());
+    let free = media::free_space_bytes(&lib.root);
+    Ok(panorama_core::checks::check(&left, &right, sync.as_ref(), free))
+}
+
+#[derive(Serialize)]
+struct DiskStatus {
+    library_dir: PathBuf,
+    library_free: Option<u64>,
+    output_dir: PathBuf,
+    output_free: Option<u64>,
+    /// Working files of all matches.
+    work_bytes: u64,
+}
+
+/// Free space for the Home screen.
+#[tauri::command]
+fn disk_status(state: State<AppState>) -> CmdResult<DiskStatus> {
+    let lib = state.library().map_err(err)?;
+    let out = state.settings.lock().unwrap().output_dir.clone();
+    Ok(DiskStatus {
+        library_free: media::free_space_bytes(&lib.root),
+        output_free: media::free_space_bytes(&out),
+        work_bytes: lib.list_matches().iter().map(|m| lib.work_bytes(&m.id)).sum(),
+        library_dir: lib.root.clone(),
+        output_dir: out,
+    })
+}
+
 /// Output codecs this computer can encode.
 #[tauri::command]
 async fn output_codecs() -> CmdResult<Vec<(String, String, bool)>> {
@@ -1535,21 +1595,30 @@ fn init_logging(dir: &Path) {
 /// Entry point.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    // Testing aid: PANO_TEST_PROFILE=<folder> runs a separate copy (own settings,
+    // logs and library under that folder, no single-instance lock) next to a
+    // normal one. Set WEBVIEW2_USER_DATA_FOLDER too on Windows.
+    let test_profile = std::env::var_os("PANO_TEST_PROFILE").map(PathBuf::from);
+    let mut builder = tauri::Builder::default();
+    if test_profile.is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
-        }))
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .setup(|app| {
-            let cfg = app.path().app_config_dir()?;
-            let logs = app.path().app_log_dir()?;
+        .setup(move |app| {
+            let (cfg, logs) = match &test_profile {
+                Some(p) => (p.join("config"), p.join("logs")),
+                None => (app.path().app_config_dir()?, app.path().app_log_dir()?),
+            };
             init_logging(&logs);
             // Bundled ffmpeg/ffprobe live next to the exe or in resources/.
             if std::env::var_os("PANO_FFMPEG_DIR").is_none()
@@ -1586,7 +1655,13 @@ pub fn run() {
                 }
             }
             let settings_path = cfg.join("settings.json");
-            let settings = Settings::load(&settings_path);
+            let mut settings = Settings::load(&settings_path);
+            if let Some(p) = &test_profile
+                && !settings_path.is_file()
+            {
+                settings.library_dir = p.join("library");
+                settings.output_dir = p.join("videos");
+            }
             let _ = std::fs::create_dir_all(&settings.library_dir);
             log::info!(
                 "Panorama Studio {} starting; library {}",
@@ -1639,6 +1714,8 @@ pub fn run() {
             clean_match,
             start_reprepare,
             output_codecs,
+            footage_warnings,
+            disk_status,
             list_jobs,
             cancel_job,
             clear_finished_jobs,

@@ -110,8 +110,8 @@ fn mmss(s: f64) -> String {
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
-/// Wadi Degla colours (sRGB).
-const YELLOW: [u8; 3] = [0xF5, 0xC4, 0x00];
+/// Club yellow sampled from the Wadi Degla boards in the footage (same as app theme).
+const YELLOW: [u8; 3] = [0xE6, 0xE2, 0x3C];
 const BLACK: [u8; 3] = [0x0E, 0x0E, 0x0E];
 const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
 
