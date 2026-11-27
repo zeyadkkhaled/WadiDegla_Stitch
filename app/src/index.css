@@ -71,3 +71,13 @@ textarea {
 [data-theme="light"] .text-accent {
   color: var(--accent-ink);
 }
+
+.btn-xs {
+  padding: 0.15rem 0.5rem;
+  font-size: 0.72rem;
+  border-radius: 0.4rem;
+}
+.btn-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}

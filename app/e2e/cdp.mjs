@@ -6,6 +6,8 @@
 //   click "<button text>"          click the first visible button containing the text
 //   invoke <cmd> '<json args>'     call a Tauri command, print JSON result
 //   size <w> <h>                   emulate a window size (0 0 resets)
+//   drag x1,y1 x2,y2 [mods]        mouse drag (CSS px; mods 1 Alt, 2 Ctrl, 8 Shift)
+//   key <key> [mods]               key press, e.g. "key z 2" = Ctrl+Z
 import { writeFileSync } from "node:fs";
 
 const port = process.env.CDP_PORT || 9222;
@@ -58,6 +60,25 @@ try {
     if (w > 0) await c.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
     else await c.send("Emulation.clearDeviceMetricsOverride");
     console.log("size", w, h);
+  } else if (cmd === "drag") {
+    // drag x1,y1 x2,y2 [modifiers bitmask: 1 Alt, 2 Ctrl, 8 Shift] - CSS px
+    const [x1, y1] = a1.split(",").map(Number);
+    const [x2, y2] = a2.split(",").map(Number);
+    const modifiers = Number(process.argv[5] || 0);
+    const ev = (type, x, y) => c.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1, modifiers });
+    await ev("mouseMoved", x1, y1);
+    await ev("mousePressed", x1, y1);
+    for (let i = 1; i <= 8; i++) await ev("mouseMoved", x1 + ((x2 - x1) * i) / 8, y1 + ((y2 - y1) * i) / 8);
+    await ev("mouseReleased", x2, y2);
+    console.log("dragged");
+  } else if (cmd === "key") {
+    // key <key> [modifiers]  e.g. key z 2  (Ctrl+Z), key Delete
+    const modifiers = Number(a2 || 0);
+    const code = a1.length === 1 ? "Key" + a1.toUpperCase() : a1;
+    for (const type of ["keyDown", "keyUp"]) {
+      await c.send("Input.dispatchKeyEvent", { type, key: a1, code, modifiers, windowsVirtualKeyCode: a1.length === 1 ? a1.toUpperCase().charCodeAt(0) : { Delete: 46, Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 }[a1] });
+    }
+    console.log("key", a1, modifiers);
   } else if (cmd === "click") {
     const ok = await evaluate(
       c,

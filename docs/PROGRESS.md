@@ -376,3 +376,23 @@ tagged. v0.1 would have written ~5.3 GB for the same part. Frame: `docs/quality/
 
 The full-half left camera can't be told apart reliably (49 %): both best candidates are ~26 mm main lenses with very
 similar distortion. Any of them stitches far better than the old fixed iPhone 13 profile (2.48 px error).
+
+## Part 2 - Field-outline editor (2026-11-27)
+
+New `RoiEditor` (per camera, Venue setup):
+- drag any point (hover highlight, 12 px hit area), "+" handle on every edge inserts a point, clicking an empty spot
+  inserts into the nearest edge (appends while the shape has < 3 points);
+- Delete / Backspace or right-click > Delete (never below 3 points); Alt + drag inside or the **Move** tool moves the
+  whole shape; **Clear**;
+- undo / redo for every edit (Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z, buttons);
+- mouse-wheel zoom around the cursor (up to 8x), Shift-drag / middle-drag pans, click the % to fit; a 4x loupe while
+  dragging a point; arrow keys nudge 1 px (Shift 10 px);
+- **Snap**: points snap (14 px) to the boundary of the green pitch area (`pitch::edges`, loaded in the background);
+- "Find the pitch automatically" fills the editor with editable points;
+- after calibration the editor stays available: edits are saved after 0.7 s, the cached framing is dropped and
+  re-fitted, the framing preview reloads - no re-calibration.
+
+Tested in the isolated test copy over CDP (new `drag` / `key` driver commands): drag, undo, redo, Shift+Arrow
+(+10 px), Delete (12 -> 11 points), undo, Alt-move, "+" insert (12 -> 13), wheel zoom (195 %); on the calibrated
+venue an edit re-fitted the 3840x1080 view (41.9 -> 45.8 deg) without a calibration job. Auto-calibrate in the app
+(with lens detection) took 98 s: left / right "best match iPhone 11, 1x (auto-detected, 95 % / 99 %)".

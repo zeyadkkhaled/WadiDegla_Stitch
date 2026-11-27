@@ -28,11 +28,16 @@ struct Uniforms {
     // lens_preview.x: correction_amount (0.0 = no correction, 1.0 = full KB4)
     // lens_preview.y: split_view (> 0.5 = left half uncorrected, right half corrected)
     lens_preview: vec4<f32>,
-    // PANORAMA PATCH: model-view matrix and cylindrical projection
-    // parameters (x = enabled, y = horizontal half-extent in radians,
-    // z = vertical half-extent as tan(vfov / 2)).
+    // PANORAMA PATCH: model-view matrix and projection parameters.
+    // cyl.x = mode: 0 = perspective matrix (upstream), 1 = cylindrical,
+    //         2 = Panini family (cyl.y = strength d; d = 0 is flat).
+    // Projection coordinates: cylindrical x = longitude, y = tan(latitude);
+    // Panini x = S sin(lon), y = S tan(lat), S = (d + 1) / (d + cos(lon)).
+    // win = visible window [x_left, x_right, y_bottom, y_top] in those
+    // coordinates (off-centre / lens-shift framing).
     mv: mat4x4<f32>,
     cyl: vec4<f32>,
+    win: vec4<f32>,
 };
 
 // YUV420P plane textures (Y = full res R8Unorm, U/V = half res R8Unorm)
@@ -56,13 +61,26 @@ struct VertexOutput {
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     if u.cyl.x > 0.5 {
-        // PANORAMA PATCH: cylindrical projection. Horizontal position is
-        // linear in the viewing angle, vertical is tan(elevation): wide
-        // views keep their edges instead of stretching them.
+        // PANORAMA PATCH: cylindrical / Panini projection into an
+        // off-centre window (see Uniforms). The planes are tessellated, so
+        // the non-linear mapping per vertex stays accurate.
         let v = u.mv * vec4<f32>(in.position, 1.0);
-        let yaw = atan2(v.x, -v.z);
-        let h = v.y / max(length(v.xz), 1e-6);
-        out.clip_position = vec4<f32>(yaw / u.cyl.y, h / u.cyl.z, 0.5, 1.0);
+        let lon = atan2(v.x, -v.z);
+        let t = v.y / max(length(v.xz), 1e-6);
+        var p = vec2<f32>(lon, t);
+        var w = 1.0;
+        if u.cyl.x > 1.5 {
+            let d = u.cyl.y;
+            let den = d + cos(lon);
+            // Directions the projection can't show (behind a flat view)
+            // get w < 0 so the GPU clips them.
+            w = select(-1.0, 1.0, den > 0.02);
+            let s = (d + 1.0) / max(den, 0.02);
+            p = vec2<f32>(s * sin(lon), s * t);
+        }
+        let cx = 2.0 * (p.x - u.win.x) / (u.win.y - u.win.x) - 1.0;
+        let cy = 2.0 * (p.y - u.win.z) / (u.win.w - u.win.z) - 1.0;
+        out.clip_position = vec4<f32>(cx * w, cy * w, 0.5 * w, w);
     } else {
         out.clip_position = u.mvp * vec4<f32>(in.position, 1.0);
     }
@@ -325,7 +343,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var alpha = 1.0;
     let blend_width = u.color_offset_blend.w;
     if u.flags.x == 1u && blend_width > 0.0 {
-        let edge_dist = uv.x;
+        // PANORAMA PATCH: lens_preview.w moves the seam into the right
+        // plane (more of the left camera); 0 = upstream behaviour.
+        let edge_dist = uv.x - u.lens_preview.w;
         alpha = smoothstep(0.0, blend_width, edge_dist);
     }
 

@@ -54,6 +54,28 @@ pub struct Venue {
     /// How each lens was chosen (shown in Venue setup).
     #[serde(default)]
     pub lens_info: Option<[LensInfo; 2]>,
+    /// Projection for Fit pitch; None = pick the best automatically.
+    #[serde(default)]
+    pub projection: Option<crate::frame::Projection>,
+    /// Panini strength (0 = flat look, 1 = classic Panini).
+    #[serde(default = "default_panini")]
+    pub panini: f32,
+    /// Manual framing with independent edges (lens shift).
+    #[serde(default)]
+    pub manual_frame: Option<crate::frame::Frame>,
+    /// Per-camera adjustments (roll, exposure, colour).
+    #[serde(default)]
+    pub adjust: [crate::frame::CameraAdjust; 2],
+    /// Seam position: fraction into the right camera's picture (0 = default).
+    #[serde(default)]
+    pub seam_offset: f32,
+    /// Seam blend width override (fraction of the picture width).
+    #[serde(default)]
+    pub blend: Option<f32>,
+}
+
+fn default_panini() -> f32 {
+    1.0
 }
 
 /// Short record of a lens decision for one camera.
@@ -81,18 +103,74 @@ impl Venue {
     /// Compute (and cache) the full-pitch view for an output size according
     /// to the venue's framing settings.
     pub fn resolve_view(&mut self, w: u32, h: u32) -> anyhow::Result<FullPitchView> {
+        let sig = self.view_sig();
         if let Some(v) = self.view_for(w, h)
-            && v.framing == self.framing
-            && v.cylindrical == self.cylindrical
-            && (self.framing != crate::view::Framing::Manual
-                || self.manual.is_some_and(|m| (m.0, m.1, m.2) == (v.yaw, v.pitch, v.fov)))
+            && v.sig == sig
         {
             return Ok(v);
         }
-        let cal = self
-            .calibration
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("the venue is not calibrated yet"))?;
+        let mut v = self.compute_view(w, h)?;
+        v.sig = sig;
+        self.set_view(w, h, v);
+        Ok(v)
+    }
+
+    /// Hash of everything the framing depends on.
+    pub fn view_sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let s = serde_json::to_string(&(
+            self.framing,
+            self.cylindrical,
+            self.manual,
+            self.projection,
+            self.panini,
+            self.manual_frame,
+            &self.field_roi,
+            self.adjust.map(|a| a.roll_deg),
+            3u8, // bump to invalidate caches when the solver changes
+        ))
+        .unwrap_or_default();
+        s.hash(&mut h);
+        h.finish()
+    }
+
+    /// Calibration with the per-camera roll fine-tune applied.
+    pub fn effective_calibration(&self) -> Option<MatchCalibration> {
+        self.calibration.as_ref().map(|c| crate::frame::calibration_with(c, &self.adjust))
+    }
+
+    fn compute_view(&self, w: u32, h: u32) -> anyhow::Result<FullPitchView> {
+        let cal = self.effective_calibration().ok_or_else(|| anyhow::anyhow!("the venue is not calibrated yet"))?;
+        let (iw, ih) = self.video_size.unwrap_or((cal.left.width, cal.left.height));
+        let aspect = w as f32 / h as f32;
+        match (self.framing, &self.field_roi, self.manual_frame) {
+            (crate::view::Framing::Manual, _, Some(fr)) => {
+                // Same frame at another aspect: keep width and centre height.
+                let mut fr = fr;
+                let cy = 0.5 * (fr.window[2] + fr.window[3]);
+                let hh = (fr.window[1] - fr.window[0]) / aspect / 2.0;
+                fr.window[2] = cy - hh;
+                fr.window[3] = cy + hh;
+                return Ok(crate::view::view_from_frame(fr, aspect, crate::view::Framing::Manual));
+            }
+            (crate::view::Framing::FitPitch, Some(roi), _) if roi.left.len() >= 3 && roi.right.len() >= 3 => {
+                let fr = match self.projection {
+                    Some(p) => crate::frame::fit_frame(&cal, roi, p, self.panini, aspect, 0.025),
+                    None => crate::view::projection_options(&cal, iw, ih, aspect, roi, self.panini).map(|o| o[0].frame),
+                };
+                match fr {
+                    Ok(fr) => return Ok(crate::view::view_from_frame(fr, aspect, crate::view::Framing::FitPitch)),
+                    Err(e) => log::warn!("window fit failed ({e:#}); falling back to the symmetric solver"),
+                }
+            }
+            _ => {}
+        }
+        self.compute_view_legacy(w, h, &cal)
+    }
+
+    fn compute_view_legacy(&self, w: u32, h: u32, cal: &MatchCalibration) -> anyhow::Result<FullPitchView> {
+        let cal = cal.clone();
         let (iw, ih) = self.video_size.unwrap_or((cal.left.width, cal.left.height));
         let aspect = w as f32 / h as f32;
         let v = match (self.framing, &self.field_roi, self.manual) {
@@ -108,8 +186,11 @@ impl Venue {
                     framing: crate::view::Framing::Manual,
                     fill: true,
                     cylindrical: self.cylindrical,
+                    frame: None,
+                    sig: 0,
                 };
-                v.fill = crate::view::empty_fraction(&cal, iw, ih, &v)? > 0.0;
+                // Never black: areas no camera saw are always filled.
+                v.fill = true;
                 v
             }
             (crate::view::Framing::FitPitch, Some(roi), _) if roi.left.len() >= 3 && roi.right.len() >= 3 => {
@@ -126,7 +207,6 @@ impl Venue {
                 },
             )?,
         };
-        self.set_view(w, h, v);
         Ok(v)
     }
 

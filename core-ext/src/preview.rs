@@ -26,9 +26,15 @@ pub struct Pose {
     /// Soft edge fill for areas no camera saw.
     #[serde(default)]
     pub fill: bool,
-    /// Per-camera colour matching.
+    /// Per-camera colour matching (+ manual adjustments).
     #[serde(default)]
     pub color: Option<[[f32; 6]; 2]>,
+    /// Off-centre framing (overrides yaw / pitch / fov / cylindrical).
+    #[serde(default)]
+    pub frame: Option<crate::frame::Frame>,
+    /// Seam position (fraction into the right camera's picture).
+    #[serde(default)]
+    pub seam: f32,
 }
 
 impl Pose {
@@ -41,13 +47,34 @@ impl Pose {
             cylindrical: v.cylindrical,
             fill: v.fill,
             color: None,
+            frame: v.frame,
+            seam: 0.0,
+        }
+    }
+
+    /// Render pose (the projection centre for framed poses).
+    pub fn render_pose(&self) -> (f32, f32) {
+        match &self.frame {
+            Some(f) => (f.yaw, 0.0),
+            None => (self.yaw, self.pitch),
         }
     }
 
     fn apply(&self, r: &mut Renderer) {
-        r.set_fov(self.fov);
-        r.set_cylindrical(self.cylindrical);
+        match &self.frame {
+            Some(f) => {
+                r.set_projection(f.projection.engine_kind(), f.panini);
+                r.set_window(Some(f.window));
+                r.set_fov(crate::view::WINDOW_CLAMP_FOV);
+            }
+            None => {
+                r.set_projection(if self.cylindrical { 1 } else { 0 }, 1.0);
+                r.set_window(None);
+                r.set_fov(self.fov);
+            }
+        }
         r.set_edge_fill(self.fill);
+        r.set_seam_offset(self.seam);
         r.set_color_transfer(self.color.unwrap_or(crate::color::IDENTITY));
     }
 }
@@ -170,7 +197,7 @@ impl PreviewSession {
         let (l, r) = self.last.as_ref().ok_or_else(|| anyhow!("no frame loaded"))?;
         let rd = self.renderer.as_mut().ok_or_else(|| anyhow!("not calibrated yet"))?;
         pose.apply(rd);
-        let mut px = rd.render(l, r, pose.yaw, pose.pitch)?;
+        let mut px = { let (yw, pt) = pose.render_pose(); rd.render(l, r, yw, pt) }?;
         let (w, h) = rd.size();
         if let Some(roi) = self.outline.clone() {
             // Draw the field outline over the picture (accent green).
@@ -184,7 +211,7 @@ impl PreviewSession {
                 ));
             }
             let (_, lm, rm) = self.outline_masks.as_ref().expect("set above");
-            let mask = rd.render(lm, rm, pose.yaw, pose.pitch)?;
+            let mask = { let (yw, pt) = pose.render_pose(); rd.render(lm, rm, yw, pt) }?;
             for (p, m) in px.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
                 if m[0] as u32 + m[1] as u32 + m[2] as u32 > 450 {
                     p[0] = 34;
@@ -206,7 +233,7 @@ impl PreviewSession {
         let (l, r) = self.last.as_ref().ok_or_else(|| anyhow!("no frame loaded"))?;
         let rd = self.renderer.as_mut().ok_or_else(|| anyhow!("not calibrated yet"))?;
         pose.apply(rd);
-        let px = rd.render(l, r, pose.yaw, pose.pitch)?;
+        let px = { let (yw, pt) = pose.render_pose(); rd.render(l, r, yw, pt) }?;
         let (w, h) = rd.size();
         Ok((px, w, h))
     }

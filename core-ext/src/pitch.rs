@@ -171,9 +171,8 @@ pub fn simplify(mut poly: Vec<(f64, f64)>, n: usize) -> Vec<(f64, f64)> {
     poly
 }
 
-/// Outline of the green area across `frames` (normalised coordinates), or
-/// `None` when no convincing pitch was found.
-pub fn outline(frames: &[YuvFrame]) -> Option<Vec<[f64; 2]>> {
+/// Closed pitch mask (votes over frames, gaps closed) at analysis width.
+fn pitch_mask(frames: &[YuvFrame]) -> Option<(Vec<bool>, usize)> {
     let first = frames.first()?;
     let h = (first.height as usize * W / first.width as usize).max(1);
     let mut votes = vec![0u32; W * h];
@@ -188,8 +187,39 @@ pub fn outline(frames: &[YuvFrame]) -> Option<Vec<[f64; 2]>> {
     }
     let need = (frames.len() as u32).div_ceil(2);
     let m: Vec<bool> = votes.iter().map(|&v| v >= need).collect();
-    // Close small gaps (lines, players), then drop specks.
-    let closed = dilate(&dilate(&m, h, 3, true), h, 3, false);
+    Some((dilate(&dilate(&m, h, 3, true), h, 3, false), h))
+}
+
+/// Boundary pixels of the pitch area (normalised 0..1), for snapping outline
+/// points in the editor (every 2nd boundary pixel).
+pub fn edges(frames: &[YuvFrame]) -> Vec<[f64; 2]> {
+    let Some((m, h)) = pitch_mask(frames) else { return Vec::new() };
+    let comp = largest_component(&m, h);
+    let mut inside = vec![false; m.len()];
+    for &(x, y) in &comp {
+        inside[y * W + x] = true;
+    }
+    let mut out = Vec::new();
+    for (k, &(x, y)) in comp.iter().enumerate() {
+        let edge = x == 0
+            || y == 0
+            || x + 1 == W
+            || y + 1 == h
+            || !inside[y * W + x - 1]
+            || !inside[y * W + x + 1]
+            || !inside[(y - 1) * W + x]
+            || !inside[(y + 1) * W + x];
+        if edge && k % 2 == 0 {
+            out.push([(x as f64 + 0.5) / W as f64, (y as f64 + 0.5) / h as f64]);
+        }
+    }
+    out
+}
+
+/// Outline of the green area across `frames` (normalised coordinates), or
+/// `None` when no convincing pitch was found.
+pub fn outline(frames: &[YuvFrame]) -> Option<Vec<[f64; 2]>> {
+    let (closed, h) = pitch_mask(frames)?;
     let comp = largest_component(&closed, h);
     if comp.len() < W * h / 20 {
         return None; // less than 5 % of the picture: not a pitch
@@ -201,6 +231,11 @@ pub fn outline(frames: &[YuvFrame]) -> Option<Vec<[f64; 2]>> {
 
 /// Detect the pitch outline on both cameras (3 frames spread over the match).
 pub fn detect(left: &Path, right: &Path, tl: &Timeline, start: f64, end: f64) -> Result<FieldRoi> {
+    detect_with_edges(left, right, tl, start, end).map(|(r, _)| r)
+}
+
+/// [`detect`] plus the pitch boundary of each camera (for snapping).
+pub fn detect_with_edges(left: &Path, right: &Path, tl: &Timeline, start: f64, end: f64) -> Result<(FieldRoi, [Vec<[f64; 2]>; 2])> {
     reco_io::init();
     let mut grab = |path: &Path, map: &dyn Fn(f64) -> f64| -> Result<Vec<YuvFrame>> {
         let mut d = VideoDecoder::open(path).map_err(|e| anyhow!("{e}"))?;
@@ -222,7 +257,7 @@ pub fn detect(left: &Path, right: &Path, tl: &Timeline, start: f64, end: f64) ->
     let rf = grab(right, &|t| tl.to_right(t))?;
     let l = outline(&lf).ok_or_else(|| anyhow!("no pitch found in the left camera"))?;
     let r = outline(&rf).ok_or_else(|| anyhow!("no pitch found in the right camera"))?;
-    Ok(FieldRoi { left: l, right: r })
+    Ok((FieldRoi { left: l, right: r }, [edges(&lf), edges(&rf)]))
 }
 
 #[cfg(test)]

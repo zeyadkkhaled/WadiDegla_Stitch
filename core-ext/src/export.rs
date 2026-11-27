@@ -176,6 +176,15 @@ pub struct ExportRequest {
     /// Burn in a match clock / score bug.
     #[serde(default)]
     pub clock: Option<crate::clock::ClockOptions>,
+    /// Per-camera adjustments (roll, exposure, colour) from the venue.
+    #[serde(default)]
+    pub adjust: [crate::frame::CameraAdjust; 2],
+    /// Seam position (fraction into the right camera's picture).
+    #[serde(default)]
+    pub seam_offset: f32,
+    /// Seam blend width override.
+    #[serde(default)]
+    pub blend: Option<f32>,
 }
 
 fn default_true() -> bool {
@@ -508,8 +517,11 @@ pub fn run_export(
 }
 
 fn build_job(req: &ExportRequest, seg: &Segment, out: &Path, color: [[f32; 6]; 2], fps: f64) -> Result<StitchJob> {
-    let mut cal = req.calibration.clone();
-    cal.blend_width = BLEND_WIDTH;
+    let mut cal = crate::frame::calibration_with(&req.calibration, &req.adjust);
+    let blend = req.blend.unwrap_or(BLEND_WIDTH).clamp(0.01, 0.5);
+    cal.blend_width = blend;
+    let color = crate::frame::compose_pair(color, &req.adjust);
+    let seam = req.seam_offset;
     let (mut quality, mut qv) = req.quality.reco();
     if let Some(q) = req.quality_value {
         qv = q.min(100);
@@ -520,7 +532,7 @@ fn build_job(req: &ExportRequest, seg: &Segment, out: &Path, color: [[f32; 6]; 2
         .codec(req.codec.reco())
         .quality(quality)
         .quality_value(qv)
-        .blend_width(BLEND_WIDTH)
+        .blend_width(blend)
         .audio(if req.audio { AudioMode::CopyFrom(0) } else { AudioMode::Disabled });
     if let Some(off) = req.sync_offset {
         job = job.sync_offset(off);
@@ -562,15 +574,15 @@ fn build_job(req: &ExportRequest, seg: &Segment, out: &Path, color: [[f32; 6]; 2
         ViewMode::FullPitch => {
             let v = req.full_pitch.expect("checked above");
             job = job.on_session(move |session, _source| {
-                session.pipeline_mut().set_fov(v.fov);
-                session.pipeline_mut().set_edge_fill(v.fill);
-                session.pipeline_mut().set_cylindrical(v.cylindrical);
+                crate::view::apply_view(session.pipeline_mut(), &v);
+                session.pipeline_mut().set_seam_offset(seam);
                 // fov_degrees None: the session keeps our pipeline FOV and only
                 // clamps yaw/pitch, which are already inside the covered area.
+                let (yaw, pitch) = v.pose();
                 session.set_panner(Box::new(FixedPanner {
                     pose: ViewportPosition {
-                        yaw: v.yaw,
-                        pitch: v.pitch,
+                        yaw,
+                        pitch,
                         fov_degrees: None,
                     },
                 }));

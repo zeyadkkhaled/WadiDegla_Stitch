@@ -21,6 +21,7 @@ pub mod checks;
 pub mod clock;
 pub mod color;
 pub mod export;
+pub mod frame;
 pub mod lens;
 pub mod lensdetect;
 pub mod pitch;

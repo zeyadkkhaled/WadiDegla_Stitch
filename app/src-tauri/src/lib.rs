@@ -519,12 +519,14 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
         }
     };
     let mut venue = venue;
-    let cal = venue.calibration.clone().ok_or("The venue is not calibrated yet.")?;
+    let cal = venue.effective_calibration().ok_or("The venue is not calibrated yet.")?;
+    let color = Some(panorama_core::frame::color_with(m.color_match, &venue.adjust));
+    let seam = venue.seam_offset;
     let w = req.width.max(320) & !3;
-    let color = m.color_match;
     let (pose, size) = if let Some(mut p) = req.pose {
         // Manual framing preview at the full-pitch aspect.
         p.color = color;
+        p.seam = seam;
         (p, (w, ((w as f32 * 1080.0 / 3840.0).round() as u32).max(2) & !1))
     } else if req.view == "full" {
         let v = tauri::async_runtime::spawn_blocking({
@@ -542,6 +544,7 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
         let h = ((w as f32 / v.aspect).round() as u32).max(2) & !1;
         let mut p = Pose::from_view(&v);
         p.color = color;
+        p.seam = seam;
         (p, (w, h))
     } else {
         (
@@ -552,6 +555,8 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
                 cylindrical: false,
                 fill: false,
                 color,
+                frame: None,
+                seam: 0.0,
             },
             (w, (w * 9 / 16) & !1),
         )
@@ -835,7 +840,20 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 framing_confirmed: false,
                 updated: now(),
                 lens_info: Some(lens_info),
+                projection: None,
+                panini: 1.0,
+                manual_frame: None,
+                adjust: Default::default(),
+                seam_offset: 0.0,
+                blend: None,
             };
+            if let Some(old) = req.venue_id.as_ref().and_then(|id| lib.load_venue(id).ok()) {
+                venue.projection = old.projection;
+                venue.panini = old.panini;
+                venue.adjust = old.adjust;
+                venue.seam_offset = old.seam_offset;
+                venue.blend = old.blend;
+            }
             for (i, (w, h)) in [(3840u32, 1080u32), (1920, 1080)].into_iter().enumerate() {
                 venue.resolve_view(w, h)?;
                 rep.update(0.6 + 0.15 * (i + 1) as f64, "Finding the full-pitch view", None, None);
@@ -869,13 +887,23 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
 /// Suggest a field outline from the green area of the pitch.
 #[tauri::command]
 async fn detect_pitch(state: State<'_, AppState>, id: String) -> CmdResult<FieldRoi> {
+    pitch_detect_inner(state, id).await.map(|(r, _)| r)
+}
+
+/// Pitch boundary per camera (normalised points) for snapping outline points.
+#[tauri::command]
+async fn pitch_edges(state: State<'_, AppState>, id: String) -> CmdResult<[Vec<[f64; 2]>; 2]> {
+    pitch_detect_inner(state, id).await.map(|(_, e)| e)
+}
+
+async fn pitch_detect_inner(state: State<'_, AppState>, id: String) -> CmdResult<(FieldRoi, [Vec<[f64; 2]>; 2])> {
     let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
     if m.prepared_missing() {
         return Err(WORK_GONE.into());
     }
     let (tl, l, r) = timeline_of(&m).map_err(err)?;
     let (a, b) = m.suggestion.as_ref().map(|s| (s.start, s.end)).unwrap_or((0.0, tl.duration()));
-    tauri::async_runtime::spawn_blocking(move || panorama_core::pitch::detect(&l, &r, &tl, a, b))
+    tauri::async_runtime::spawn_blocking(move || panorama_core::pitch::detect_with_edges(&l, &r, &tl, a, b))
         .await
         .map_err(err)?
         .map_err(|e| format!("Could not find the pitch automatically ({e:#}). Please draw the outline by hand."))
@@ -922,6 +950,10 @@ fn save_venue_roi(state: State<AppState>, venue_id: String, field_roi: Option<Fi
     if let Some(c) = v.calibration.as_mut() {
         c.field_roi = field_roi;
     }
+    // Only the framing depends on the outline: drop the cached views so they
+    // are re-fitted (no re-calibration needed).
+    v.full_pitch_views.clear();
+    v.framing_confirmed = false;
     v.updated = now();
     lib.save_venue(&v).map_err(err)?;
     Ok(v)
@@ -1178,6 +1210,9 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
             fps_out: opts.fps_out,
             audio: opts.audio,
             clock: m.clock.clone().filter(|c| c.enabled),
+            adjust: venue.adjust,
+            seam_offset: venue.seam_offset,
+            blend: venue.blend,
         };
         let prep_encoder = state.settings.lock().unwrap().encoder.clone();
         let prep_encoder = (!prep_encoder.is_empty()).then_some(prep_encoder);
@@ -1403,6 +1438,9 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
                     fps_out: None,
                     audio: opts.audio,
                     clock: m.clock.clone().filter(|c| c.enabled),
+                    adjust: venue.as_ref().map(|v| v.adjust).unwrap_or_default(),
+                    seam_offset: venue.as_ref().map(|v| v.seam_offset).unwrap_or(0.0),
+                    blend: venue.as_ref().and_then(|v| v.blend),
                 };
                 let seen = Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let seen2 = seen.clone();
@@ -1811,6 +1849,7 @@ pub fn run() {
             start_export,
             ai_status,
             camera_ids,
+            pitch_edges,
             save_clock,
             estimate_export,
             match_space,

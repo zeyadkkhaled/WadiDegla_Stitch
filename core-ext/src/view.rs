@@ -98,6 +98,28 @@ impl Renderer {
         self.inner.pipeline_mut().set_cylindrical(on);
     }
 
+    /// Projection kind (0 flat, 1 curved, 2 Panini) and Panini strength.
+    pub fn set_projection(&mut self, kind: u8, d: f32) {
+        self.inner.pipeline_mut().set_projection(kind, d);
+    }
+
+    /// Off-centre window in projection coordinates (None = symmetric).
+    pub fn set_window(&mut self, w: Option<[f32; 4]>) {
+        self.inner.pipeline_mut().set_window(w);
+    }
+
+    /// Seam position (fraction into the right camera's picture).
+    pub fn set_seam_offset(&mut self, o: f32) {
+        self.inner.pipeline_mut().set_seam_offset(o);
+    }
+
+    /// Render a full-pitch view (applies its projection / window / fill).
+    pub fn render_view(&mut self, left: &YuvFrame, right: &YuvFrame, v: &FullPitchView) -> Result<Vec<u8>> {
+        apply_view(self.inner.pipeline_mut(), v);
+        let (yaw, pitch) = v.pose();
+        self.render(left, right, yaw, pitch)
+    }
+
     /// Soft edge fill for areas no camera saw.
     pub fn set_edge_fill(&mut self, on: bool) {
         self.inner.pipeline_mut().set_edge_fill(on);
@@ -244,6 +266,81 @@ pub struct FullPitchView {
     /// Curved (cylindrical) projection instead of flat (perspective).
     #[serde(default)]
     pub cylindrical: bool,
+    /// Off-centre framing (projection + window). When set it replaces
+    /// yaw / pitch / fov / cylindrical for rendering.
+    #[serde(default)]
+    pub frame: Option<crate::frame::Frame>,
+    /// Hash of the venue settings this view was computed for (cache check).
+    #[serde(default)]
+    pub sig: u64,
+}
+
+impl FullPitchView {
+    /// Render pose (yaw, pitch): the projection centre for framed views.
+    pub fn pose(&self) -> (f32, f32) {
+        match &self.frame {
+            Some(f) => (f.yaw, 0.0),
+            None => (self.yaw, self.pitch),
+        }
+    }
+}
+
+/// Small FOV used for reco's coverage clamp when a window is set: the clamp
+/// then only keeps the projection centre inside the panorama (the window,
+/// not the FOV, decides what is visible).
+pub const WINDOW_CLAMP_FOV: f32 = 20.0;
+
+/// Configure a reco pipeline for a full-pitch view.
+pub fn apply_view(p: &mut reco_core::render::pipeline::StitchPipeline, v: &FullPitchView) {
+    p.set_edge_fill(v.fill);
+    match &v.frame {
+        Some(f) => {
+            p.set_projection(f.projection.engine_kind(), f.panini);
+            p.set_window(Some(f.window));
+            p.set_fov(WINDOW_CLAMP_FOV);
+        }
+        None => {
+            p.set_projection(if v.cylindrical { 1 } else { 0 }, 1.0);
+            p.set_window(None);
+            p.set_fov(v.fov);
+        }
+    }
+}
+
+/// View from a frame (fill decided by the caller).
+pub fn view_from_frame(f: crate::frame::Frame, aspect: f32, framing: Framing) -> FullPitchView {
+    FullPitchView {
+        yaw: f.yaw,
+        pitch: 0.0,
+        fov: f.vfov_deg(),
+        max_fov: f.vfov_deg(),
+        aspect,
+        field_cut_left: Some(0.0),
+        field_cut_right: Some(0.0),
+        framing,
+        fill: true,
+        cylindrical: f.projection == crate::frame::Projection::Curved,
+        frame: Some(f),
+        sig: 0,
+    }
+}
+
+/// Fit-pitch frames for all three projections, scored (best first).
+pub fn projection_options(cal: &MatchCalibration, in_w: u32, in_h: u32, aspect: f32, roi: &FieldRoi, panini: f32) -> Result<Vec<crate::frame::ProjectionOption>> {
+    use crate::frame::{Projection, ProjectionOption, fit_frame, score};
+    let mut out = Vec::new();
+    for p in [Projection::Panini, Projection::Curved, Projection::Flat] {
+        let Ok(fr) = fit_frame(cal, roi, p, panini, aspect, 0.025) else { continue };
+        let v = view_from_frame(fr, aspect, Framing::FitPitch);
+        let empty = empty_fraction(cal, in_w, in_h, &v)?;
+        let g = fr.edge_growth();
+        out.push(ProjectionOption { frame: fr, edge_growth: g, empty, score: score(g, empty, p) });
+    }
+    out.sort_by(|a, b| a.score.total_cmp(&b.score));
+    if out.is_empty() {
+        return Err(anyhow!("the outline could not be fitted"));
+    }
+    Ok(out)
 }
 
 /// Framing rule for the full-pitch view.
@@ -427,6 +524,8 @@ pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &Sol
     }
 
     Ok(FullPitchView {
+        frame: None,
+        sig: 0,
         yaw,
         pitch,
         fov,
@@ -581,10 +680,10 @@ pub fn empty_fraction(cal: &MatchCalibration, in_w: u32, in_h: u32, v: &FullPitc
     let aw = 640u32;
     let ah = ((aw as f32 / v.aspect).round() as u32).max(16) & !1;
     let mut r = Renderer::new(cal, aw, ah, in_w, in_h)?;
-    r.set_cylindrical(v.cylindrical);
-    r.set_fov(v.fov);
     let white = flat_frame(in_w, in_h, 180);
-    let px = r.render(&white, &white, v.yaw, v.pitch)?;
+    let mut v2 = *v;
+    v2.fill = false;
+    let px = r.render_view(&white, &white, &v2)?;
     Ok(coverage_of(&px, aw, ah).total as f32 / (aw * ah) as f32)
 }
 

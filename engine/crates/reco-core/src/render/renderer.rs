@@ -73,8 +73,10 @@ pub(crate) struct GpuUniforms {
     pub(crate) lens_preview: [f32; 4],
     /// PANORAMA PATCH: model-view matrix (cylindrical projection).
     mv: [[f32; 4]; 4],
-    /// PANORAMA PATCH: [enabled, half_hfov_rad, tan_half_vfov, 0].
+    /// PANORAMA PATCH: [mode (0 matrix, 1 cylindrical, 2 Panini), panini d, 0, 0].
     cyl: [f32; 4],
+    /// PANORAMA PATCH: projection window [x_left, x_right, y_bottom, y_top].
+    win: [f32; 4],
 }
 
 /// Vertex with 3D position and UV coordinates.
@@ -273,6 +275,14 @@ pub(crate) struct Renderer {
     edge_fill: bool,
     /// PANORAMA PATCH: cylindrical instead of perspective projection.
     cylindrical: bool,
+    /// PANORAMA PATCH: 0 = flat, 1 = cylindrical, 2 = Panini (with `panini_d`).
+    projection: u8,
+    /// PANORAMA PATCH: Panini strength (0 = flat, 1 = classic Panini).
+    panini_d: f32,
+    /// PANORAMA PATCH: off-centre window in projection coordinates.
+    window: Option<[f32; 4]>,
+    /// PANORAMA PATCH: seam offset into the right plane (0 = upstream).
+    seam_offset: f32,
     /// Stored for creating bind groups from external textures (zero-copy).
     texture_layout: wgpu::BindGroupLayout,
     /// Shared sampler, stored for bind group creation.
@@ -468,6 +478,10 @@ impl Renderer {
             color_transfer: [[1.0, 1.0, 1.0, 0.0, 0.0, 0.0]; 2],
             edge_fill: false,
             cylindrical: false,
+            projection: 0,
+            panini_d: 1.0,
+            window: None,
+            seam_offset: 0.0,
             texture_layout,
             sampler,
             device: device.clone(),
@@ -825,6 +839,28 @@ impl Renderer {
     /// keep their edges). The viewport FOV keeps its meaning vertically.
     pub fn set_cylindrical(&mut self, on: bool) {
         self.cylindrical = on;
+        self.projection = if on { 1 } else { 0 };
+    }
+
+    /// PANORAMA PATCH: projection kind (0 flat, 1 cylindrical, 2 Panini)
+    /// and Panini strength `d` (0 = flat look, 1 = classic Panini).
+    pub fn set_projection(&mut self, kind: u8, d: f32) {
+        self.projection = kind.min(2);
+        self.cylindrical = kind == 1;
+        self.panini_d = d.clamp(0.0, 2.0);
+    }
+
+    /// PANORAMA PATCH: off-centre visible window `[x_left, x_right,
+    /// y_bottom, y_top]` in projection coordinates around the view
+    /// direction (lens shift). `None` = symmetric window from the FOV.
+    pub fn set_window(&mut self, window: Option<[f32; 4]>) {
+        self.window = window;
+    }
+
+    /// PANORAMA PATCH: move the seam into the right camera's picture by this
+    /// fraction of its width (0 = upstream).
+    pub fn set_seam_offset(&mut self, offset: f32) {
+        self.seam_offset = offset.clamp(0.0, 0.45);
     }
 
     /// Create fresh `TextureView`s for the left plane's Y/U/V
@@ -906,10 +942,15 @@ impl Renderer {
 
         let left_mvp = projection * view * scene.model_matrix_left();
         let tan_half_v = (viewport.config.fov_degrees.to_radians() * 0.5).tan();
-        let cyl = if self.cylindrical {
-            [1.0, aspect * tan_half_v, tan_half_v, 0.0]
-        } else {
-            [0.0; 4]
+        // PANORAMA PATCH: projection mode + window. Flat without a custom
+        // window keeps the upstream matrix path.
+        let (cyl, win) = match (self.projection, self.window) {
+            (0, None) => ([0.0; 4], [0.0; 4]),
+            (1, w) => ([1.0, 0.0, 0.0, 0.0], w.unwrap_or([-aspect * tan_half_v, aspect * tan_half_v, -tan_half_v, tan_half_v])),
+            (k, w) => {
+                let d = if k == 0 { 0.0 } else { self.panini_d };
+                ([2.0, d, 0.0, 0.0], w.unwrap_or([-aspect * tan_half_v, aspect * tan_half_v, -tan_half_v, tan_half_v]))
+            }
         };
         let left_mv = matrix4_to_columns(&(view * scene.model_matrix_left()));
         let right_mv = matrix4_to_columns(&(view * scene.model_matrix_right()));
@@ -928,6 +969,7 @@ impl Renderer {
         left_uniforms.lens_preview[2] = if self.edge_fill { 1.0 } else { 0.0 };
         left_uniforms.mv = left_mv;
         left_uniforms.cyl = cyl;
+        left_uniforms.win = win;
 
         let right_mvp = projection * view * scene.model_matrix_right();
         let mut right_uniforms = build_gpu_uniforms(
@@ -944,6 +986,8 @@ impl Renderer {
         right_uniforms.lens_preview[2] = if self.edge_fill { 1.0 } else { 0.0 };
         right_uniforms.mv = right_mv;
         right_uniforms.cyl = cyl;
+        right_uniforms.win = win;
+        right_uniforms.lens_preview[3] = self.seam_offset;
 
         gpu.queue.write_buffer(
             &self.left.uniform_buffer,
@@ -1351,6 +1395,7 @@ pub(crate) fn build_gpu_uniforms(
         lens_preview: [1.0, 0.0, 0.0, 0.0],
         mv: [[0.0; 4]; 4],
         cyl: [0.0; 4],
+        win: [0.0; 4],
     }
 }
 

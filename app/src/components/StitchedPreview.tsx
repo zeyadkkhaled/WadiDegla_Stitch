@@ -70,6 +70,7 @@ export default function StitchedPreview({
   // Keyboard: space = play / pause, left / right = one frame (when not typing).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
       if (e.key === " ") {

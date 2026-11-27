@@ -211,6 +211,7 @@ export const api = {
   startReprepare: (id: string) => invoke<number>("start_reprepare", { id }),
   aiStatus: () => invoke<AiDiagnostics | null>("ai_status"),
   cameraIds: (id: string) => invoke<CameraIds>("camera_ids", { id }),
+  pitchEdges: (id: string) => invoke<[[number, number][], [number, number][]]>("pitch_edges", { id }),
   listJobs: () => invoke<JobInfo[]>("list_jobs"),
   cancelJob: (id: number) => invoke<void>("cancel_job", { id }),
   clearFinishedJobs: () => invoke<void>("clear_finished_jobs"),

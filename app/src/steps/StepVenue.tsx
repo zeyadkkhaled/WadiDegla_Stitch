@@ -78,7 +78,16 @@ export default function StepVenue({
   const [right, setRight] = useState<LensChoice | null>(null);
   const [editing, setEditing] = useState<"left" | "right" | null>(null);
   const [ids, setIds] = useState<CameraIds | null>(null);
-  const [roi, setRoi] = useState<FieldRoi>({ left: [], right: [] });
+  const [roi, setRoiState] = useState<FieldRoi>({ left: [], right: [] });
+  const [roiDirty, setRoiDirty] = useState(0);
+  const [edges, setEdges] = useState<[[number, number][], [number, number][]] | null>(null);
+  const [framingKey, setFramingKey] = useState(0);
+  /** Outline edited by the analyst (saved live once the venue is calibrated). */
+  const editRoi = (fn: (r: FieldRoi) => FieldRoi) => {
+    setRoiState(fn);
+    setRoiDirty((d) => d + 1);
+  };
+  const setRoi = (r: FieldRoi) => setRoiState(r);
   const [cams, setCams] = useState<{ left: string; right: string } | null>(null);
   const [error, setError] = useState<{ m: string; d?: string } | null>(null);
   const [starting, setStarting] = useState(false);
@@ -123,7 +132,27 @@ export default function StepVenue({
   useEffect(() => {
     const t0 = m.suggestion ? (m.suggestion.start + m.suggestion.end) / 2 : 30;
     api.cameraFrames(m.id, t0, 1000).then(setCams).catch(() => {});
+    // Pitch boundary for "snap to pitch lines" (in the background).
+    api.pitchEdges(m.id).then(setEdges).catch(() => setEdges([[], []]));
   }, [m.id, m.suggestion]);
+
+  // Calibrated venue: outline edits only re-fit the framing (no re-calibration).
+  useEffect(() => {
+    if (!roiDirty || !venue || venue.id !== m.venue_id) return;
+    const ok = (p: [number, number][]) => p.length >= 3;
+    if (!(ok(roi.left) && ok(roi.right)) && (roi.left.length || roi.right.length)) return;
+    const h = setTimeout(async () => {
+      try {
+        const v = await api.saveVenueRoi(venue.id, ok(roi.left) && ok(roi.right) ? roi : null);
+        setVenue(v);
+        setFramingKey((k) => k + 1);
+      } catch (e) {
+        setError({ m: errText(e) });
+      }
+    }, 700);
+    return () => clearTimeout(h);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roiDirty]);
 
   const lastVenue = useMemo(() => venues.find((v) => v.id === settings?.last_venue), [venues, settings]);
 
@@ -239,6 +268,8 @@ export default function StepVenue({
             </div>
           </Section>
 
+
+
           <Section
             title={t.venue.outline}
             right={
@@ -248,7 +279,8 @@ export default function StepVenue({
                 onClick={async () => {
                   setDetecting(true);
                   try {
-                    setRoi(await api.detectPitch(m.id));
+                    const r = await api.detectPitch(m.id);
+                    editRoi(() => r);
                   } catch (e) {
                     setError({ m: t.venue.detectFailed, d: errText(e) });
                   } finally {
@@ -261,10 +293,23 @@ export default function StepVenue({
             }
           >
             <p className="mb-3 text-xs text-muted">{t.venue.outlineHelp}</p>
+            {venue && venue.id === m.venue_id && <p className="mb-3 text-xs text-accent">{t.venue.outlineLive}</p>}
             {cams ? (
               <div className="grid grid-cols-2 gap-3">
-                <RoiEditor label="Left camera" image={cams.left} points={roi.left} onChange={(p) => setRoi((r) => ({ ...r, left: p }))} />
-                <RoiEditor label="Right camera" image={cams.right} points={roi.right} onChange={(p) => setRoi((r) => ({ ...r, right: p }))} />
+                <RoiEditor
+                  label={t.files.left}
+                  image={cams.left}
+                  points={roi.left}
+                  snapPoints={edges ? edges[0] : null}
+                  onChange={(p) => editRoi((r) => ({ ...r, left: p }))}
+                />
+                <RoiEditor
+                  label={t.files.right}
+                  image={cams.right}
+                  points={roi.right}
+                  snapPoints={edges ? edges[1] : null}
+                  onChange={(p) => editRoi((r) => ({ ...r, right: p }))}
+                />
               </div>
             ) : (
               <Spinner />
@@ -281,8 +326,59 @@ export default function StepVenue({
 
       {error && <ErrorBox message={error.m} details={error.d} onClose={() => setError(null)} />}
 
+      {mode !== "new" && m.venue_id && venue && venue.id === m.venue_id && (
+        // Outline editor for a calibrated venue (changes re-fit the framing live).
+        <>
+          <Section
+            title={t.venue.outline}
+            right={
+              <button
+                className="btn btn-sm"
+                disabled={detecting}
+                onClick={async () => {
+                  setDetecting(true);
+                  try {
+                    const r = await api.detectPitch(m.id);
+                    editRoi(() => r);
+                  } catch (e) {
+                    setError({ m: t.venue.detectFailed, d: errText(e) });
+                  } finally {
+                    setDetecting(false);
+                  }
+                }}
+              >
+                {detecting && <Spinner />} {t.venue.detect}
+              </button>
+            }
+          >
+            <p className="mb-3 text-xs text-muted">{t.venue.outlineHelp}</p>
+            {venue && venue.id === m.venue_id && <p className="mb-3 text-xs text-accent">{t.venue.outlineLive}</p>}
+            {cams ? (
+              <div className="grid grid-cols-2 gap-3">
+                <RoiEditor
+                  label={t.files.left}
+                  image={cams.left}
+                  points={roi.left}
+                  snapPoints={edges ? edges[0] : null}
+                  onChange={(p) => editRoi((r) => ({ ...r, left: p }))}
+                />
+                <RoiEditor
+                  label={t.files.right}
+                  image={cams.right}
+                  points={roi.right}
+                  snapPoints={edges ? edges[1] : null}
+                  onChange={(p) => editRoi((r) => ({ ...r, right: p }))}
+                />
+              </div>
+            ) : (
+              <Spinner />
+            )}
+          </Section>
+        </>
+      )}
+
       {m.venue_id && !busy && venue && venue.id === m.venue_id && (
-        <FramingPanel matchId={m.id} venue={venue} onChange={setVenue} start={m.suggestion?.start ?? 0} />
+        <FramingPanel key={framingKey} matchId={m.id} venue={venue} onChange={setVenue} start={m.suggestion?.start ?? 0} />
       )}
 
       <div className="flex justify-end">

@@ -770,6 +770,21 @@ impl StitchPipeline {
         self.renderer.set_cylindrical(on);
     }
 
+    /// PANORAMA PATCH: projection kind (0 flat, 1 cylindrical, 2 Panini) + Panini strength.
+    pub fn set_projection(&mut self, kind: u8, d: f32) {
+        self.renderer.set_projection(kind, d);
+    }
+
+    /// PANORAMA PATCH: off-centre window in projection coordinates.
+    pub fn set_window(&mut self, window: Option<[f32; 4]>) {
+        self.renderer.set_window(window);
+    }
+
+    /// PANORAMA PATCH: seam offset into the right camera's picture.
+    pub fn set_seam_offset(&mut self, offset: f32) {
+        self.renderer.set_seam_offset(offset);
+    }
+
     /// Access the rendered RGBA texture for NV12 conversion.
     pub fn render_target(&self) -> &wgpu::Texture {
         self.renderer.render_target()

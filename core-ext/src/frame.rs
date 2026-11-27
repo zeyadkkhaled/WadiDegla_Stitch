@@ -1,0 +1,360 @@
+//! Asymmetric (lens-shift) framing, projections and per-camera adjustments.
+//!
+//! A full-pitch view is a projection centred on the halfway line (the camera
+//! seam) plus a visible *window* in projection coordinates. The window can be
+//! off-centre, so the far-away corner on one side no longer forces the near
+//! side to zoom out: geometry stays the same across the seam (no kink, no size
+//! jump), only the visible rectangle moves.
+//!
+//! Projection coordinates for a direction with longitude `lon` (radians,
+//! positive = right of the centre) and latitude `lat`:
+//! - Curved (cylindrical): x = lon, y = tan(lat)
+//! - Panini with strength d (d = 0 is flat / rectilinear):
+//!   S = (d + 1) / (d + cos lon), x = S sin lon, y = S tan(lat)
+//!
+//! The same formulas run in the vertex shader (engine patch 6).
+
+use anyhow::{Result, anyhow};
+use reco_core::calibration::{FieldRoi, MatchCalibration};
+use reco_core::detect::detector::CameraId;
+use reco_core::projection::camera_to_panorama;
+use reco_core::render::scene::SceneGeometry;
+use serde::{Deserialize, Serialize};
+
+/// How the wide picture is projected.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Projection {
+    /// Rectilinear: straight lines straight, edges stretch at wide angles.
+    Flat,
+    /// Cylindrical: no edge stretching, horizontal lines bend.
+    Curved,
+    /// Panini (Vedutismo): verticals straight, much less edge stretching.
+    #[default]
+    Panini,
+}
+
+impl Projection {
+    /// Engine kind: 0 flat, 1 cylindrical, 2 Panini.
+    pub fn engine_kind(self) -> u8 {
+        match self {
+            Projection::Flat => 0,
+            Projection::Curved => 1,
+            Projection::Panini => 2,
+        }
+    }
+}
+
+/// Project a direction (radians) to projection coordinates.
+pub fn project(p: Projection, d: f32, lon: f32, lat: f32) -> Option<(f32, f32)> {
+    let t = lat.tan();
+    match p {
+        Projection::Curved => Some((lon, t)),
+        _ => {
+            let d = if p == Projection::Flat { 0.0 } else { d };
+            let den = d + lon.cos();
+            if den <= 0.02 {
+                return None;
+            }
+            let s = (d + 1.0) / den;
+            Some((s * lon.sin(), s * t))
+        }
+    }
+}
+
+/// Inverse of [`project`] (longitude, latitude in radians).
+pub fn unproject(p: Projection, d: f32, x: f32, y: f32) -> (f32, f32) {
+    match p {
+        Projection::Curved => (x, y.atan()),
+        _ => {
+            let d = if p == Projection::Flat { 0.0 } else { d };
+            // x(lon) is monotonic on (-lon_max, lon_max): bisection.
+            let lim = if d <= 0.0 { 1.55 } else { (-d + 0.02).acos().min(3.1) };
+            let (mut lo, mut hi) = (-lim, lim);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if project(p, d, mid, 0.0).map_or(mid > 0.0, |q| q.0 > x) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let lon = 0.5 * (lo + hi);
+            let s = (d + 1.0) / (d + lon.cos()).max(0.02);
+            (lon, (y / s).atan())
+        }
+    }
+}
+
+/// Points along the field outline of each camera as panorama (yaw, pitch).
+/// Points on the camera picture border are skipped: there the outline only
+/// follows the picture edge, not the pitch.
+pub fn outline_directions(cal: &MatchCalibration, roi: &FieldRoi) -> Vec<(f32, f32)> {
+    let aspect = cal.left.width as f32 / cal.left.height.max(1) as f32;
+    let scene = SceneGeometry::from_layout_with_aspect(&cal.layout, aspect);
+    let mut out = Vec::new();
+    for (cam, poly) in [(CameraId::Left, &roi.left), (CameraId::Right, &roi.right)] {
+        let n = poly.len();
+        for i in 0..n {
+            let a = poly[i];
+            let b = poly[(i + 1) % n];
+            for k in 0..24 {
+                let t = k as f64 / 24.0;
+                let (x, y) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+                let border = !(0.006..=0.994).contains(&x) || !(0.006..=0.994).contains(&y);
+                if border {
+                    continue;
+                }
+                if let Some(p) = camera_to_panorama(cam, x as f32, y as f32, cal, &scene) {
+                    out.push((p.yaw, p.pitch));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Projection centre: halfway between the two cameras' optical centres (the
+/// seam, normally the halfway line).
+pub fn centre_yaw(cal: &MatchCalibration) -> f32 {
+    let aspect = cal.left.width as f32 / cal.left.height.max(1) as f32;
+    let scene = SceneGeometry::from_layout_with_aspect(&cal.layout, aspect);
+    let l = camera_to_panorama(CameraId::Left, 0.5, 0.5, cal, &scene).map(|p| p.yaw);
+    let r = camera_to_panorama(CameraId::Right, 0.5, 0.5, cal, &scene).map(|p| p.yaw);
+    match (l, r) {
+        (Some(a), Some(b)) => 0.5 * (a + b),
+        _ => 0.0,
+    }
+}
+
+/// Longitude of a panorama yaw relative to the centre (positive = right).
+/// reco's yaw is positive to the left.
+pub fn lon_of(yaw: f32, centre: f32) -> f32 {
+    centre - yaw
+}
+
+/// A framing: projection + centre + window.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Frame {
+    /// Projection.
+    pub projection: Projection,
+    /// Panini strength (ignored for flat / curved).
+    pub panini: f32,
+    /// Projection centre yaw (radians, reco convention).
+    pub yaw: f32,
+    /// Visible window [x_left, x_right, y_bottom, y_top].
+    pub window: [f32; 4],
+}
+
+impl Frame {
+    /// Equivalent vertical FOV (degrees) at the centre column.
+    pub fn vfov_deg(&self) -> f32 {
+        (self.window[3].atan() - self.window[2].atan()).to_degrees()
+    }
+
+    /// Angles of the edges in degrees: (left, right, bottom, top). Left /
+    /// right are longitudes (left negative), bottom / top latitudes at the
+    /// centre column.
+    pub fn edges_deg(&self) -> [f32; 4] {
+        let (l, _) = unproject(self.projection, self.panini, self.window[0], 0.0);
+        let (r, _) = unproject(self.projection, self.panini, self.window[1], 0.0);
+        [l.to_degrees(), r.to_degrees(), self.window[2].atan().to_degrees(), self.window[3].atan().to_degrees()]
+    }
+
+    /// Build a frame from edge angles (degrees, see [`Frame::edges_deg`]):
+    /// left / right set the width (zoom); the height follows from the aspect,
+    /// centred on `mid_lat` (degrees) - i.e. top / bottom move the frame up or
+    /// down without stretching.
+    pub fn from_edges(projection: Projection, panini: f32, yaw: f32, left: f32, right: f32, mid_lat: f32, aspect: f32) -> Option<Frame> {
+        let xl = project(projection, panini, left.to_radians(), 0.0)?.0;
+        let xr = project(projection, panini, right.to_radians(), 0.0)?.0;
+        if xr <= xl {
+            return None;
+        }
+        let h = (xr - xl) / aspect;
+        let ym = mid_lat.to_radians().tan();
+        Some(Frame { projection, panini, yaw, window: [xl, xr, ym - h / 2.0, ym + h / 2.0] })
+    }
+
+    /// Size growth of objects at the frame's left / right edge compared with
+    /// the centre (horizontal scale), e.g. 1.0 = none, 3.0 = three times wider.
+    pub fn edge_growth(&self) -> f32 {
+        let [l, r, _, _] = self.edges_deg();
+        let lon = l.abs().max(r.abs()).to_radians();
+        let dx = |a: f32| {
+            let e = 1e-3;
+            match (project(self.projection, self.panini, a + e, 0.0), project(self.projection, self.panini, a - e, 0.0)) {
+                (Some(p), Some(q)) => (p.0 - q.0) / (2.0 * e),
+                _ => 50.0,
+            }
+        };
+        dx(lon) / dx(0.0).max(1e-6)
+    }
+}
+
+/// Fit the outline with an off-centre window: the bounding box of the
+/// outline in projection space, plus `margin` (fraction of the width), grown
+/// to the output aspect. Extra height goes mostly to the top (sky is easier
+/// to fill than railing).
+pub fn fit_frame(cal: &MatchCalibration, roi: &FieldRoi, projection: Projection, panini: f32, aspect: f32, margin: f32) -> Result<Frame> {
+    let dirs = outline_directions(cal, roi);
+    if dirs.len() < 6 {
+        return Err(anyhow!("the field outline is too small or only follows the picture edges"));
+    }
+    let yaw = centre_yaw(cal);
+    let pts: Vec<(f32, f32)> = dirs.iter().filter_map(|&(y, p)| project(projection, panini, lon_of(y, yaw), p)).collect();
+    if pts.len() < dirs.len() / 2 {
+        return Err(anyhow!("this projection can't show the whole outline"));
+    }
+    let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for &(x, y) in &pts {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    let m = margin * (x1 - x0);
+    let (mut x0, mut x1, mut y0, mut y1) = (x0 - m, x1 + m, y0 - m, y1 + m);
+    let (w, h) = (x1 - x0, y1 - y0);
+    if w / h < aspect {
+        let extra = h * aspect - w;
+        x0 -= extra / 2.0;
+        x1 += extra / 2.0;
+    } else {
+        let extra = w / aspect - h;
+        y1 += extra * 0.65;
+        y0 -= extra * 0.35;
+    }
+    Ok(Frame { projection, panini, yaw, window: [x0, x1, y0, y1] })
+}
+
+/// One projection option for the comparison strip.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectionOption {
+    /// The fitted frame.
+    pub frame: Frame,
+    /// Object size growth at the frame edges (1 = none).
+    pub edge_growth: f32,
+    /// Fraction of the frame no camera saw (filled).
+    pub empty: f32,
+    /// Lower is better.
+    pub score: f32,
+}
+
+/// Score: stretching (log of edge growth), unfilled area, and a penalty for
+/// curved lines in the cylindrical projection.
+pub fn score(edge_growth: f32, empty: f32, projection: Projection) -> f32 {
+    edge_growth.max(1.0).ln() + 3.0 * empty + if projection == Projection::Curved { 0.6 } else { 0.0 }
+}
+
+/// Per-camera picture adjustments on top of the automatic colour matching.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct CameraAdjust {
+    /// Roll (horizon) fine-tune, degrees.
+    pub roll_deg: f32,
+    /// Exposure, stops (-2..2).
+    pub exposure: f32,
+    /// Brightness offset (-0.2..0.2).
+    pub brightness: f32,
+    /// Contrast (-0.5..0.5, 0 = unchanged).
+    pub contrast: f32,
+    /// Saturation (-1..1, 0 = unchanged).
+    pub saturation: f32,
+    /// White balance: warm (+) / cool (-), -1..1.
+    pub temperature: f32,
+    /// White balance: magenta (+) / green (-), -1..1.
+    pub tint: f32,
+}
+
+impl CameraAdjust {
+    /// True when nothing is changed.
+    pub fn is_identity(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// YUV transfer `[sy, su, sv, oy, ou, ov]` of this adjustment alone.
+    pub fn transfer(&self) -> [f32; 6] {
+        let c = 1.0 + self.contrast;
+        let sy = 2f32.powf(self.exposure) * c;
+        let oy = 0.5 * (1.0 - c) + self.brightness;
+        let s = (1.0 + self.saturation).max(0.0);
+        // Warm = less blue (U down), more red (V up); tint = U and V together.
+        let ou = -0.04 * self.temperature + 0.03 * self.tint;
+        let ov = 0.04 * self.temperature + 0.03 * self.tint;
+        [sy, s, s, oy, ou, ov]
+    }
+}
+
+/// Apply `adj` after `base` (both `[sy, su, sv, oy, ou, ov]`).
+pub fn compose(base: [f32; 6], adj: [f32; 6]) -> [f32; 6] {
+    [
+        base[0] * adj[0],
+        base[1] * adj[1],
+        base[2] * adj[2],
+        base[3] * adj[0] + adj[3],
+        base[4] * adj[1] + adj[4],
+        base[5] * adj[2] + adj[5],
+    ]
+}
+
+/// Colour transfer for both cameras: automatic match + manual adjustments.
+pub fn color_with(base: Option<[[f32; 6]; 2]>, adj: &[CameraAdjust; 2]) -> [[f32; 6]; 2] {
+    let b = base.unwrap_or(crate::color::IDENTITY);
+    [compose(b[0], adj[0].transfer()), compose(b[1], adj[1].transfer())]
+}
+
+/// Compose manual adjustments onto an existing transfer pair.
+pub fn compose_pair(base: [[f32; 6]; 2], adj: &[CameraAdjust; 2]) -> [[f32; 6]; 2] {
+    [compose(base[0], adj[0].transfer()), compose(base[1], adj[1].transfer())]
+}
+
+/// Calibration with the per-camera roll fine-tune applied (rotation of each
+/// camera plane about its own axis).
+pub fn calibration_with(cal: &MatchCalibration, adj: &[CameraAdjust; 2]) -> MatchCalibration {
+    let mut c = cal.clone();
+    c.layout.z_rz += adj[0].roll_deg.to_radians() as f64;
+    c.layout.x_rz += adj[1].roll_deg.to_radians() as f64;
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_roundtrip() {
+        for p in [Projection::Flat, Projection::Curved, Projection::Panini] {
+            for lon in [-1.2f32, -0.4, 0.0, 0.3, 1.1] {
+                if p == Projection::Flat && lon.abs() > 1.4 {
+                    continue;
+                }
+                let (x, y) = project(p, 1.0, lon, 0.2).unwrap();
+                let (l2, a2) = unproject(p, 1.0, x, y);
+                assert!((l2 - lon).abs() < 1e-3 && (a2 - 0.2).abs() < 1e-3, "{p:?} {lon} -> {l2} {a2}");
+            }
+        }
+    }
+
+    #[test]
+    fn flat_is_rectilinear_and_panini_stretches_less() {
+        let (x, y) = project(Projection::Flat, 1.0, 0.5, 0.3).unwrap();
+        assert!((x - 0.5f32.tan()).abs() < 1e-5 && (y - 0.3f32.tan() / 0.5f32.cos()).abs() < 1e-5);
+        let mk = |p| Frame::from_edges(p, 1.0, 0.0, -75.0, 60.0, -10.0, 32.0 / 9.0).unwrap();
+        let (flat, pan, cyl) = (mk(Projection::Flat), mk(Projection::Panini), mk(Projection::Curved));
+        assert!(flat.edge_growth() > 10.0, "{}", flat.edge_growth());
+        assert!(pan.edge_growth() < 2.0, "{}", pan.edge_growth());
+        assert!((cyl.edge_growth() - 1.0).abs() < 1e-2);
+        // Edges round-trip.
+        let e = pan.edges_deg();
+        assert!((e[0] + 75.0).abs() < 0.1 && (e[1] - 60.0).abs() < 0.1, "{e:?}");
+    }
+
+    #[test]
+    fn colour_adjustments_compose() {
+        let a = CameraAdjust { exposure: 1.0, ..Default::default() };
+        let t = compose([1.0, 1.0, 1.0, 0.0, 0.0, 0.0], a.transfer());
+        assert!((t[0] - 2.0).abs() < 1e-6);
+        assert!(CameraAdjust::default().transfer() == [1.0, 1.0, 1.0, 0.0, 0.0, 0.0]);
+    }
+}

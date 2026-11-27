@@ -114,6 +114,12 @@ enum Cmd {
         /// Curved (cylindrical) projection.
         #[arg(long)]
         curved: bool,
+        /// Off-centre window fit: flat | curved | panini | auto (compares all three).
+        #[arg(long)]
+        window: Option<String>,
+        /// Panini strength.
+        #[arg(long, default_value_t = 1.0)]
+        panini: f32,
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -453,6 +459,8 @@ fn main() -> Result<()> {
             framing,
             roi,
             curved,
+            window,
+            panini,
             output,
         } => {
             let cal = calibrate::load(&calibration)?;
@@ -463,7 +471,31 @@ fn main() -> Result<()> {
                 None => cal.field_roi.clone(),
             };
             let aspect = width as f32 / height as f32;
-            let v = if framing == "fit" {
+            let v = if let Some(win) = window {
+                use panorama_core::frame::{Projection, fit_frame};
+                let roi = roi.context("window fit needs --roi (or an outline in the calibration)")?;
+                let fr = match win.as_str() {
+                    "flat" => fit_frame(&cal, &roi, Projection::Flat, panini, aspect, 0.025)?,
+                    "curved" => fit_frame(&cal, &roi, Projection::Curved, panini, aspect, 0.025)?,
+                    "panini" => fit_frame(&cal, &roi, Projection::Panini, panini, aspect, 0.025)?,
+                    _ => {
+                        let opts = view::projection_options(&cal, i.width, i.height, aspect, &roi, panini)?;
+                        for o in &opts {
+                            eprintln!(
+                                "{:?}: edges {:?} deg, edge growth {:.2}, empty {:.1} %, score {:.2}",
+                                o.frame.projection,
+                                o.frame.edges_deg().map(|e| (e * 10.0).round() / 10.0),
+                                o.edge_growth,
+                                o.empty * 100.0,
+                                o.score
+                            );
+                        }
+                        opts[0].frame
+                    }
+                };
+                eprintln!("frame {:?}: edges {:?} deg, edge growth {:.2}", fr.projection, fr.edges_deg(), fr.edge_growth());
+                view::view_from_frame(fr, aspect, view::Framing::FitPitch)
+            } else if framing == "fit" {
                 let roi = roi.context("fit framing needs --roi (or an outline in the calibration)")?;
                 view::solve_fit_pitch(&cal, i.width, i.height, aspect, &roi, 0.025, curved)?
             } else {
@@ -518,15 +550,14 @@ fn main() -> Result<()> {
                         cylindrical: false,
                         fill: false,
                         color: None,
+                        frame: None,
+                        seam: 0.0,
                     },
                     false,
                     false,
                 ),
             };
-            if let Some(r) = s.renderer_mut() {
-                r.set_edge_fill(fill);
-                r.set_cylindrical(curved);
-            }
+            let _ = (fill, curved);
             let (px, w, h) = s.stitched_rgba(pose)?;
             view::save_rgba(&px, w, h, &output)?;
             let c = view::coverage_of(&px, w, h);
@@ -613,6 +644,9 @@ fn main() -> Result<()> {
                 quality_value,
                 fps_out,
                 audio: !no_audio,
+                adjust: Default::default(),
+                seam_offset: 0.0,
+                blend: None,
                 clock: match &clock {
                     Some(p) => Some(serde_json::from_slice(&std::fs::read(p)?)?),
                     None => None,
