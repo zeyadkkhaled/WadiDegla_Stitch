@@ -167,3 +167,13 @@ updater endpoints and "Source code" link now point there; CI publishes there whe
 set, otherwise `scripts/mirror-release.sh <tag>` copies a CI release over with the local `gh` login. v0.1.0 was
 mirrored; `updater/latest.json` and `latest-beta.json` return 200 anonymously. Installed v0.1.0 still points at the
 old private URL, so v0.1.1 must be installed once by hand; updates work automatically from there.
+
+# Round 2 (v0.2)
+
+## Part 0 - Disk clean-up (2026-11-27)
+
+Inventory and verdicts in `docs/CLEANUP.md`. Deleted: `out/` 5.5 GB, `work/` 0.7 GB, stray installer, test library
+items in `D:\PanoramaStudioTest`, 1 GB of AVIF test images in a cargo git checkout, cargo `.crate` cache, unused
+ONNX Runtime package contents (kept the two DLLs in `D:\dev\ort\bin`, now set by `setup-env`), npm cache, and
+`cargo clean` + full rebuild to prove nothing needed was removed. C: 14 → 14 GB, D: 56 → 66 GB free.
+Found: your v0.1.1 is installed in `D:\wadi degla recordings\panorama view\` (left untouched).

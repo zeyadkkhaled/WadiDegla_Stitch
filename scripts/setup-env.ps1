@@ -11,3 +11,5 @@ $env:CARGO_TARGET_DIR = Join-Path (Split-Path $PSScriptRoot -Parent) "target"
 $env:Path = "$env:CARGO_HOME\bin;$env:FFMPEG_DIR\bin;$env:LIBCLANG_PATH;$env:Path"
 Write-Host "Panorama env: cargo=$env:CARGO_HOME ffmpeg=$env:FFMPEG_DIR libclang=$env:LIBCLANG_PATH"
 $env:CARGO_NET_GIT_FETCH_WITH_CLI = "true"
+$env:ORT_DLL = Join-Path $env:PANO_DEV 'ort\bin\onnxruntime.dll'
+$env:DML_DLL = Join-Path $env:PANO_DEV 'ort\bin\DirectML.dll'

@@ -7,6 +7,7 @@ case "$(uname -s)" in
     : "${PANO_DEV:=D:/dev}"
     export RUSTUP_HOME="$PANO_DEV/rustup" CARGO_HOME="$PANO_DEV/cargo" FFMPEG_DIR="$PANO_DEV/ffmpeg"
     if [ -d "$PANO_DEV/llvm/LLVM/bin" ]; then export LIBCLANG_PATH="$PANO_DEV/llvm/LLVM/bin"; else export LIBCLANG_PATH="$PANO_DEV/llvm/bin"; fi
+    export ORT_DLL="$PANO_DEV/ort/bin/onnxruntime.dll" DML_DLL="$PANO_DEV/ort/bin/DirectML.dll"
     export PATH="$(cygpath -u "$CARGO_HOME")/bin:$(cygpath -u "$FFMPEG_DIR")/bin:$(cygpath -u "$LIBCLANG_PATH"):$PATH"
     ;;
   Darwin)
