@@ -323,3 +323,28 @@ tagged. v0.1 would have written ~5.3 GB for the same part. Frame: `docs/quality/
   prediction 17 MB vs real 18.9 MB, working files removed after export (also while a preview had them open) and
   re-created automatically by the next export (identical output). Screens checked in a ~1360x860 window, dark and
   light: `docs/screenshots/v0.2/`. Fixed on the way: a stale "Something went wrong" from an earlier failed job.
+
+## Part 6 - Release v0.2.0 (2026-11-27)
+
+- Tagged `v0.2.0`; GitHub Actions built Windows x64, macOS arm64 and macOS x86_64 (all green) and **published to the
+  public repo by itself with `RELEASES_TOKEN`** - the mirror script was not needed.
+  https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/tag/v0.2.0
+- Update feed `updater/latest.json` says 0.2.0 with the "What's new" from `CHANGELOG.md`.
+- Checked the way the installed v0.1.1 will see it: v0.1.1 polls exactly that feed; the feed's Windows signature
+  equals the published `.sig`; the v0.2.0 installer's minisign signature **verifies with the public key built into
+  v0.1.1** (same key, trusted comment `version:0.2.0`).
+- Not done by me: pressing *Install and restart* inside the installed v0.1.1. It was open (idle) and closing it was
+  not allowed from here. Restart Panorama Studio and the update dialog appears.
+- `docs/RELEASE.md` starts with a 6-step procedure.
+
+## Round 2 - final summary (2026-11-27)
+
+| | v0.1.1 | v0.2.0 |
+|---|---|---|
+| Pitch shown (full-pitch view) | ~107 deg, corners cut | 154-157 deg, both goals + far corners, no fill needed |
+| Colour | untagged, washed out (sat. 12.3) | BT.709 tagged, HDR tone-mapped, sat. 20.5, phones matched |
+| 45-min half, default quality | ~6.9 GB (H.264) | **~1.6 GB** (HEVC Standard), visually the same (SSIM 0.994) |
+| Full-pitch export speed (full half) | ~61 fps | 179 fps (5.8 min for the half) |
+| Broadcast | camera never moved (no detector in the build) | follows play: 98.9 % in frame, 30 fps on the GPU |
+| Working files after export | kept (~9 GB per half) | deleted automatically, re-created when needed |
+| Disk on this PC (D:) | 53 GB free at the start of today's runs | 63 GB free after clean-up |
