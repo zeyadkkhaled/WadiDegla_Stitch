@@ -529,3 +529,9 @@ highlighted "New match" button didn't react to a real click; no tour after resta
 each step tour showed once and not on the next visit; "Show the step tips again" re-armed them. Checked in dark and
 light, Floodlight and Matchday, 1366x768 and 1920x1080, and right-to-left. Screenshots of all 32 steps in both
 themes: `docs/tour/` (`<tour>_<nn>_<theme>.jpg`).
+
+Release: `v0.3.1` built by CI (Windows, macOS arm64 / x86_64, all green) and published to the public repo:
+https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/tag/v0.3.1 - the update feed offers 0.3.1 with
+the "New: a guided tour ... Restart it from Help" notes, and the Windows installer's signature verifies with the key
+in v0.3.0. Clean-up: test profile (158 MB), local installers (86 MB), build log and downloads deleted; C: 9.7 GB
+free, D: 63 GB free.

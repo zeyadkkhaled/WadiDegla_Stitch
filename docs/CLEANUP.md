@@ -58,3 +58,10 @@ Never touched: your recordings, `test-footage/`, the signing keys, the code, doc
 installed app (now v0.2.0) and your own matches / venues.
 
 Free space after: **C: 11 GB, D: 63 GB** (+1.9 GB). The Claude scratchpad (<1 MB) is cleared at the end.
+
+## v0.3.1 (2026-11-27)
+
+Deleted: `D:\dev\tmp\uitest` (isolated test copy with a test match / venue, 158 MB; the tour screenshots kept are in
+`docs/tour/`), `target/release/bundle` (local test installers, 86 MB), build log, downloaded release files used for
+the signature check, scratch scripts. Free space after: **C: 9.7 GB, D: 63 GB**. (C: went from 11 to 9.7 GB during
+the day without anything from this project writing there - worth a look with Windows' Storage settings.)
