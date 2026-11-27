@@ -38,3 +38,23 @@ recreate the empty folders; change them in Settings to e.g. `D:\Panorama Studio\
 and the app (`load-dynamic` release, 12.5 min) succeeded, so nothing the build needs was removed (including the
 deleted AVIF test-image folders and the cargo `.crate` cache).
 Free space after: **C: 14 GB (+~1 GB, npm cache), D: 66 GB (+10 GB; the fresh `target/` is ~2.5 GB vs 7 GB before)**.
+
+## Round 3 - v0.3 (2026-11-27)
+
+Free space at the start of round 3: **C: 11 GB, D: 61 GB** (C: was 13 GB at the end of round 2; nothing of this
+project writes to C: except the Claude scratchpad).
+
+| Item | Size | Verdict |
+|---|---|---|
+| `D:\dev\tmp\v3` (prepared short pair, 5-min stream-copied slices of both full-match originals + their prepared copies, test frames / exports) | 1.6 GB | deleted |
+| `D:\dev\tmp\uitest` (isolated test copy of the app: settings, test library / venue / match, exports, WebView data, screenshots) | 160 MB | deleted (screenshots used in docs copied to `docs/screenshots/v0.3`, `docs/design/options`) |
+| `target/release/bundle` (local test installers, version 0.1.0 because CI stamps the real version) | 86 MB | deleted |
+| npm cache (font / icon packages) | 52 MB | `npm cache clean --force` |
+| `D:\dev\tmp\appbuild.log` and the CI logs | <1 MB | deleted |
+| `%TEMP%\Panorama Studio-0.1.1-updater-*`, `...-0.2.0-updater-*` (installer copies downloaded by **your** app's auto-update) | 169 MB | **kept** - created by your app, not by me; safe for you to delete |
+| `app/assets/club-crest.png`, `GoldenGazelle.png` (yours), derived `club-crest-icon-1024.png`, `gazelle-gold-trim.png` | <1 MB | kept (used by the app) |
+
+Never touched: your recordings, `test-footage/`, the signing keys, the code, docs, git history, toolchains, your
+installed app (now v0.2.0) and your own matches / venues.
+
+Free space after: **C: 11 GB, D: 63 GB** (+1.9 GB). The Claude scratchpad (<1 MB) is cleared at the end.
