@@ -8,6 +8,14 @@ Panorama Studio turns the two recordings into **one wide video of the whole pitc
 
 **Home** has a big **New match** button, your recent matches, and how much disk space is free.
 
+## Guided tour
+
+The first time you open the app, a short tour highlights one part of the screen at a time (the rest is dimmed) and
+explains it. **Next** (or → / Enter) moves on, **Back** (or ←) goes back, **Skip tour** (or Esc) stops it. Each step
+of a match - Videos, Sync, Venue, Framing, Trim, Export - shows its own 3-5 tips the first time you reach it.
+Everything can be shown again from **Help** in the sidebar: **Take the tour** and **Show the step tips again**
+(also in Settings). Screenshots of every step: `docs/tour/`.
+
 ## Before the match: Recording tips
 
 Open **Recording tips** (sidebar or Home). The short version: same settings on both phones (1080p 30 fps,

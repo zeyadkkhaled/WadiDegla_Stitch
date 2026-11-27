@@ -187,6 +187,7 @@ export type Settings = {
   tips_seen: boolean;
   theme: "dark" | "light";
   design?: "floodlight" | "matchday" | "pitchside";
+  tours_seen?: string[];
 };
 
 export type CheckItem = { name: string; ok: boolean; level: "ok" | "warn" | "error"; detail: string; advice: string | null };

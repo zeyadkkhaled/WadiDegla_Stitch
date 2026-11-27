@@ -61,14 +61,14 @@ export default function HomePage() {
             <h1 className="mt-1 text-4xl font-semibold">{theme.appName}</h1>
             <p className="mt-2 max-w-xl text-sm text-muted">{t.home.newHelp}</p>
           </div>
-          <button className="btn btn-primary px-7 py-4 text-base" onClick={() => go({ page: "new" })}>
+          <button data-tour="home-new-match" className="btn btn-primary px-7 py-4 text-base" onClick={() => go({ page: "new" })}>
             <Plus size={20} strokeWidth={2.5} /> {t.nav.newMatch}
           </button>
         </div>
       </div>
 
       {/* Recent matches */}
-      <div>
+      <div data-tour="home-recent">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-lg font-semibold">{t.home.recent}</h2>
           {(matches?.length ?? 0) > recent.length && (
@@ -108,7 +108,7 @@ export default function HomePage() {
 
       {/* Status row */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <div className="card space-y-3">
+        <div className="card space-y-3" data-tour="home-disk">
           <div className="flex items-center gap-2 font-semibold">
             <HardDrive size={18} className="text-accent" /> {t.home.disk}
           </div>
@@ -124,7 +124,7 @@ export default function HomePage() {
             </>
           )}
         </div>
-        <div className="card space-y-2">
+        <div className="card space-y-2" data-tour="home-updates">
           <div className="flex items-center gap-2 font-semibold">
             <RefreshCw size={18} className="text-accent" /> {t.home.updates}
           </div>

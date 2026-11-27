@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, errText, type CameraIds, type FieldRoi, type LensCandidate, type LensChoice, type MatchProject, type Venue } from "../api";
 import { t } from "../strings";
-import { useStore } from "../store";
+import { useStore, useStepTour } from "../store";
 import { ErrorBox, Section, Spinner } from "../components/ui";
 import RoiEditor from "../components/RoiEditor";
 import FramingPanel from "../components/FramingPanel";
@@ -68,6 +68,7 @@ export default function StepVenue({
   onNext: () => void;
   busy: boolean;
 }) {
+  useStepTour("venue");
   const { settings, jobsVersion } = useStore();
   const [venues, setVenues] = useState<Venue[]>([]);
   const [venue, setVenue] = useState<Venue | null>(null);
@@ -220,7 +221,7 @@ export default function StepVenue({
 
       {mode === "new" && (
         <>
-          <Section title={t.venue.lensTitle}>
+          <Section title={t.venue.lensTitle} tour="venue-lenses">
             <div className="mb-3 max-w-sm">
               <label className="label">{t.venue.name}</label>
               <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
@@ -274,6 +275,7 @@ export default function StepVenue({
             title={t.venue.outline}
             right={
               <button
+                data-tour="venue-find-pitch"
                 className="btn btn-sm"
                 disabled={detecting}
                 onClick={async () => {
@@ -317,7 +319,7 @@ export default function StepVenue({
           </Section>
 
           <div className="flex justify-end">
-            <button className="btn btn-primary" disabled={busy || starting} onClick={calibrate}>
+            <button data-tour="venue-calibrate" className="btn btn-primary" disabled={busy || starting} onClick={calibrate}>
               {(busy || starting) && <Spinner />} {t.venue.calibrate}
             </button>
           </div>
@@ -333,6 +335,7 @@ export default function StepVenue({
             title={t.venue.outline}
             right={
               <button
+                data-tour="venue-find-pitch"
                 className="btn btn-sm"
                 disabled={detecting}
                 onClick={async () => {

@@ -1,3 +1,4 @@
+import { useStepTour } from "../store";
 import { useEffect, useRef, useState } from "react";
 import { api, errText, fmtTime, type MatchProject, type PreviewFrame, type Segment } from "../api";
 import { t } from "../strings";
@@ -42,6 +43,7 @@ function TimeInput({ value, onCommit, label }: { value: number; onCommit: (v: nu
 }
 
 export default function StepTrim({ m, onChange, onNext }: { m: MatchProject; onChange: (m: MatchProject) => void; onNext: () => void }) {
+  useStepTour("trim");
   const sug = m.suggestion;
   const [thumbs, setThumbs] = useState<PreviewFrame[]>([]);
   const [dur, setDur] = useState(0);
@@ -135,7 +137,7 @@ export default function StepTrim({ m, onChange, onNext }: { m: MatchProject; onC
     <div className="space-y-4">
       <p className="max-w-3xl text-sm text-muted">{t.trim.intro}</p>
       {sug && (
-        <Section title={t.trim.suggested} right={<Confidence value={sug.confidence} />}>
+        <Section title={t.trim.suggested} right={<Confidence value={sug.confidence} />} tour="trim-suggested">
           <div className="text-sm">{sug.explanation}</div>
           <div className="mt-2 flex gap-2">
             <button
@@ -192,7 +194,7 @@ export default function StepTrim({ m, onChange, onNext }: { m: MatchProject; onC
           )}
           <span className="text-xs text-muted">Drag the markers or type times. Double-click the strip to preview a moment.</span>
         </div>
-        <div className="mt-3 flex flex-wrap items-center gap-4">
+        <div className="mt-3 flex flex-wrap items-center gap-4" data-tour="trim-times">
           <TimeInput label={t.trim.start} value={start} onCommit={(v) => setStart(Math.min(clamp(v), (cut?.[0] ?? end) - 5))} />
           {cut && (
             <>
@@ -209,7 +211,7 @@ export default function StepTrim({ m, onChange, onNext }: { m: MatchProject; onC
           </div>
         )}
       </Section>
-      <Section title={t.trim.clips} right={<button className="btn btn-sm" onClick={() => setExtra([...extra, { start: end - 60 > 0 ? end - 60 : 0, end }])}>{t.trim.addClip}</button>}>
+      <Section tour="trim-clips" title={t.trim.clips} right={<button className="btn btn-sm" onClick={() => setExtra([...extra, { start: end - 60 > 0 ? end - 60 : 0, end }])}>{t.trim.addClip}</button>}>
         <p className="text-xs text-muted">{t.trim.clipsHelp}</p>
         {extra.map((c, i) => (
           <div key={i} className="mt-2 flex flex-wrap items-center gap-4">

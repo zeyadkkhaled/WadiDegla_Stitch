@@ -12,7 +12,7 @@ import {
   type Speed,
 } from "../api";
 import { t } from "../strings";
-import { useStore } from "../store";
+import { useStore, useStepTour } from "../store";
 import { ErrorBox, Section, Spinner } from "../components/ui";
 import JobList from "../components/JobList";
 import ClockPanel, { defaultClock } from "../components/ClockPanel";
@@ -41,6 +41,7 @@ const Q_VALUE: Record<Quality, number> = {
 };
 
 export default function StepExport({ m }: { m: MatchProject }) {
+  useStepTour("export");
   const { settings, jobs } = useStore();
   const [full, setFull] = useState(true);
   const [bc, setBc] = useState(false);
@@ -171,7 +172,7 @@ export default function StepExport({ m }: { m: MatchProject }) {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" data-tour="export-views">
         <Section title={t.export.fullPitch}>
           <label className="flex items-start gap-3 text-sm">
             <input
@@ -283,7 +284,7 @@ export default function StepExport({ m }: { m: MatchProject }) {
         </Section>
       </div>
 
-      <Section title={t.export.quality}>
+      <Section title={t.export.quality} tour="export-quality">
         <div className="flex flex-wrap items-center gap-6">
           {(["draft", "standard", "high", "archive"] as const).map((q) => (
             <label
@@ -309,7 +310,7 @@ export default function StepExport({ m }: { m: MatchProject }) {
       </Section>
 
       {/* Advanced options, folded away by default */}
-      <div className="card p-0">
+      <div className="card p-0" data-tour="export-advanced">
         <button
           className="flex w-full items-center justify-between px-6 py-4 text-left"
           onClick={() => setShowAdv((v) => !v)}
@@ -417,6 +418,7 @@ export default function StepExport({ m }: { m: MatchProject }) {
       <ClockPanel m={m} clock={clock} onChange={setClock} />
 
       <Section
+        tour="export-estimate"
         title={t.export.estimate}
         right={
           <button

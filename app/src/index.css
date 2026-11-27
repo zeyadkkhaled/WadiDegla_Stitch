@@ -250,3 +250,24 @@ textarea {
     animation: none;
   }
 }
+
+/* ------------------------------------------------------------ guided tour */
+.tour-hole {
+  transition:
+    left 250ms ease,
+    top 250ms ease,
+    width 250ms ease,
+    height 250ms ease;
+}
+.tour-card {
+  transition:
+    left 250ms ease,
+    top 250ms ease,
+    opacity 150ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-hole,
+  .tour-card {
+    transition: none;
+  }
+}

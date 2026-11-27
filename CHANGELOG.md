@@ -3,6 +3,13 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
+## 0.3.1
+
+- **New: a guided tour for first-time users.** It highlights one part of the screen at a time and explains it in a
+  sentence or two. Restart it from **Help** in the sidebar (or Settings).
+- Each step of a match (videos, sync, venue, framing, trim, export) shows its own short tips the first time you
+  reach it. "Show the step tips again" in Help brings them back.
+
 ## 0.3.0
 
 - **Frame each end of the pitch on its own.** The near side no longer has to zoom out to fit the far corner on the

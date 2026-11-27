@@ -40,6 +40,8 @@ pub struct Settings {
     pub theme: String,
     /// Visual direction: "floodlight" (default) | "matchday" | "pitchside".
     pub design: String,
+    /// Guided tours already finished or skipped ("main", "videos", "sync", ...).
+    pub tours_seen: Vec<String>,
 }
 
 impl Default for Settings {
@@ -72,6 +74,7 @@ impl Default for Settings {
             tips_seen: false,
             theme: "dark".into(),
             design: "floodlight".into(),
+            tours_seen: Vec::new(),
         }
     }
 }

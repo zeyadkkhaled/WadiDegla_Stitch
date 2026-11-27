@@ -8,7 +8,7 @@ import { ErrorBox, Section, Spinner } from "../components/ui";
 import UpdateDialog from "../components/UpdateDialog";
 
 export default function SettingsPage() {
-  const { settings, reloadSettings } = useStore();
+  const { settings, reloadSettings, go, startTour, resetStepTours } = useStore();
   const [s, setS] = useState<Settings | null>(settings);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -39,6 +39,17 @@ export default function SettingsPage() {
             </div>
           </div>
         ))}
+      </Section>
+      <Section title={t.help.title}>
+        <div className="flex flex-wrap items-center gap-3">
+          <button className="btn" onClick={() => (go({ page: "home" }), startTour("main"))}>
+            {t.help.takeTour}
+          </button>
+          <button className="btn" onClick={() => resetStepTours()}>
+            {t.help.showStepTours}
+          </button>
+          <span className="text-xs text-muted">{t.help.settingsHelp}</span>
+        </div>
       </Section>
       <Section title="Video">
         <div className="grid grid-cols-3 gap-4">

@@ -71,6 +71,7 @@ export default function ClockPanel({ m, clock, onChange }: { m: MatchProject; cl
 
   return (
     <Section
+      tour="export-clock"
       title={t.clock.title}
       right={
         <label className="flex items-center gap-2 text-sm">

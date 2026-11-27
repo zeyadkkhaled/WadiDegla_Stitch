@@ -301,7 +301,7 @@ export default function RoiEditor({
 
   return (
     <div>
-      <div className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted">
+      <div className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted" data-tour="venue-outline-tools">
         <span className="mr-auto font-medium text-ink">{label}</span>
         <button className="btn btn-xs" title={t.roi.undoTip} disabled={!past.current.length} onClick={undo}>
           {t.roi.undo}

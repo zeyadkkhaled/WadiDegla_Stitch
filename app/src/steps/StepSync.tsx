@@ -1,3 +1,4 @@
+import { useStepTour } from "../store";
 import { useEffect, useState } from "react";
 import { api, errText, fmtTime, type MatchProject } from "../api";
 import { t } from "../strings";
@@ -14,6 +15,7 @@ export default function StepSync({
   onNext: () => void;
   busy: boolean;
 }) {
+  useStepTour("sync");
   const s = m.sync;
   const offset = m.sync_override ?? s?.offset_frames ?? 0;
   const fps = s?.fps ?? 30;
@@ -53,7 +55,7 @@ export default function StepSync({
     <div className="space-y-4">
       <p className="max-w-3xl text-sm text-muted">{t.sync.intro}</p>
       <div className="grid grid-cols-3 gap-4">
-        <Section title={t.sync.offset}>
+        <Section title={t.sync.offset} tour="sync-offset">
           <div className="text-2xl font-semibold tabular-nums">
             {(offset / fps).toFixed(2)} s <span className="text-sm text-muted">({offset} {t.sync.frames})</span>
           </div>
@@ -66,7 +68,7 @@ export default function StepSync({
           <Confidence value={s.confidence} />
           <div className="mt-2 text-xs text-muted">{s.verdict}</div>
         </Section>
-        <Section title={t.sync.nudge}>
+        <Section title={t.sync.nudge} tour="sync-nudge">
           <div className="flex flex-wrap gap-2">
             {[-10, -1, 1, 10].map((d) => (
               <button key={d} className="btn btn-sm" onClick={() => nudge(d)}>
@@ -80,6 +82,7 @@ export default function StepSync({
         </Section>
       </div>
       <Section
+        tour="sync-preview"
         title="Side by side"
         right={
           <span className="text-xs text-muted">

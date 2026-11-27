@@ -17,7 +17,7 @@ export default function FootageWarnings({ left = [], right = [], id }: { left?: 
   }, [id, left.map((l) => l.path).join("|"), right.map((r) => r.path).join("|")]);
   if (!items.length) return null;
   return (
-    <div className="card border-warn/40 bg-warn/5">
+    <div className="card border-warn/40 bg-warn/5" data-tour="footage-notes">
       <div className="mb-2 flex items-center justify-between">
         <div className="font-semibold">{t.warnings.title}</div>
         <button className="text-xs text-accent hover:underline" onClick={() => go({ page: "tips" })}>

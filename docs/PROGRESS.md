@@ -497,3 +497,35 @@ to start from when none was cached (now the best fitted option), the overview wa
 - Clean-up: see `docs/CLEANUP.md` (round 3): 1.9 GB freed; C: 11 GB free, D: 63 GB free.
 
 Confirmed by the user (2026-11-27): the installed v0.2.0 offered v0.3.0 and updated itself - auto-update works end to end.
+
+# v0.3.1 - First-run guided tour (2026-11-27)
+
+- **Spotlight tour** (`app/src/components/Tour.tsx`, custom - no library): a 70 % dark layer with a rounded hole
+  around the highlighted element (box-shadow trick), a #FAD900 ring and soft glow; the hole and card glide between
+  elements in 250 ms (no animation with "reduce motion"). Clicks are blocked everywhere, including the highlighted
+  element, except on "try it" steps (four blockers around the hole). The card (title, 1-2 sentences, "3 of 10" +
+  dots, Back / Next / Skip tour, Finish on the last step) is placed below, above, beside, or over the element's lower
+  edge - whichever fits - and clamped to the window; it mirrors in right-to-left. Keys: Right / Enter next, Left
+  back (swapped in RTL), Esc asks "Skip the tour? You can restart it any time from Help".
+- Steps target `data-tour="..."` attributes; the tour waits up to 2.5 s for an element (after navigation /
+  loading), scrolls it into view, follows it on resize, scroll, theme / design / direction changes, and **skips a
+  step whose element isn't on screen** (e.g. "Footage notes" before files are added).
+- **Main tour** (10 steps): welcome (crest + gazelle), New match, recent matches, Library, Jobs, disk space, updates,
+  Recording tips, Settings, Help. **Step tours**, once each: Videos (left / right drop zones, match details, footage
+  notes), Sync (offset, side-by-side, nudge), Venue (detected lenses + Change, outline tools, find the pitch,
+  Auto-calibrate), Framing (projection strip - recommends Panini, empty areas, warnings, confirmation), Trim
+  (suggestion, typed times, clips), Export (Full pitch vs Broadcast, quality, Advanced, match clock, size and time).
+  A step tour waits for the main tour, and Framing follows Venue when both are on screen.
+- **When**: after the splash on first launch, then the Recording tips page opens once. The tips stay a page of their
+  own rather than nine more spotlight cards: they are advice for the day of the match, not parts of the screen, and
+  read better together; the tour's "Recording tips" step points to them. Finished / skipped tours are stored in
+  settings (`tours_seen`); existing users see the main tour once after updating. **Help** in the sidebar: Take the
+  tour, Show the step tips again, Recording tips; the same two buttons in Settings.
+- All text in `strings.ts`.
+
+Tested in the isolated test copy on a fresh profile (CDP): the main tour started by itself and every step found its
+element; Next / Back / Skip / Finish by mouse and by keyboard; Esc asks, Esc again returns, Enter skips; the
+highlighted "New match" button didn't react to a real click; no tour after restarting; "Take the tour" restarts it;
+each step tour showed once and not on the next visit; "Show the step tips again" re-armed them. Checked in dark and
+light, Floodlight and Matchday, 1366x768 and 1920x1080, and right-to-left. Screenshots of all 32 steps in both
+themes: `docs/tour/` (`<tour>_<nn>_<theme>.jpg`).

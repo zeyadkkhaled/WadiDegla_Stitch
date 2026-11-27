@@ -44,9 +44,9 @@ export function ProgressBar({ value, className = "" }: { value: number; classNam
   );
 }
 
-export function Section({ title, children, right, icon }: { title: string; children: ReactNode; right?: ReactNode; icon?: ReactNode }) {
+export function Section({ title, children, right, icon, tour }: { title: string; children: ReactNode; right?: ReactNode; icon?: ReactNode; tour?: string }) {
   return (
-    <div className="card">
+    <div className="card" data-tour={tour}>
       <div className="mb-4 flex items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 text-base font-semibold text-ink">
           {icon && <span className="text-accent">{icon}</span>}

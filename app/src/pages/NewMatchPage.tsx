@@ -4,7 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, errText, fmtBytes, fmtTime, type VideoInfo } from "../api";
 import { t } from "../strings";
-import { useStore } from "../store";
+import { useStore, useStepTour } from "../store";
 import { ErrorBox, Spinner } from "../components/ui";
 
 const VIDEO_EXT = ["mp4", "mov", "m4v", "mkv", "MP4", "MOV"];
@@ -79,15 +79,22 @@ function SideBox({
                 </div>
                 {i && (
                   <div className="text-xs text-muted">
-                    {fmtTime(i.duration)} · {i.width}x{i.height} · {(i.fps_num / i.fps_den).toFixed(2)} fps · {i.codec}
-                    {i.rotation ? ` · rotated ${i.rotation}°` : ""} · {fmtBytes(i.size_bytes)}
+                    {fmtTime(i.duration)} · {i.width}x{i.height} ·{" "}
+                    {(i.fps_num / i.fps_den).toFixed(2)} fps · {i.codec}
+                    {i.rotation ? ` · rotated ${i.rotation}°` : ""} ·{" "}
+                    {fmtBytes(i.size_bytes)}
                     {i.model ? ` · ${i.model}` : ""}
                   </div>
                 )}
               </div>
             );
           })}
-          {infos.length > 1 && <div className="text-xs text-muted">{infos.length} files, joined in this order: {fmtTime(total)} in total</div>}
+          {infos.length > 1 && (
+            <div className="text-xs text-muted">
+              {infos.length} files, joined in this order: {fmtTime(total)} in
+              total
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -95,6 +102,7 @@ function SideBox({
 }
 
 export default function NewMatchPage() {
+  useStepTour("videos");
   const { go, settings } = useStore();
   const [left, setLeft] = useState<string[]>([]);
   const [right, setRight] = useState<string[]>([]);
@@ -113,11 +121,21 @@ export default function NewMatchPage() {
   // Probe + order files whenever a side changes.
   useEffect(() => {
     if (!left.length) return setLeftInfo([]);
-    api.probeFiles(left).then(setLeftInfo).catch((e) => setError({ m: "Could not read the left video(s).", d: errText(e) }));
+    api
+      .probeFiles(left)
+      .then(setLeftInfo)
+      .catch((e) =>
+        setError({ m: "Could not read the left video(s).", d: errText(e) }),
+      );
   }, [left]);
   useEffect(() => {
     if (!right.length) return setRightInfo([]);
-    api.probeFiles(right).then(setRightInfo).catch((e) => setError({ m: "Could not read the right video(s).", d: errText(e) }));
+    api
+      .probeFiles(right)
+      .then(setRightInfo)
+      .catch((e) =>
+        setError({ m: "Could not read the right video(s).", d: errText(e) }),
+      );
   }, [right]);
 
   // Drag and drop from Explorer / Finder: drop onto a side.
@@ -131,7 +149,8 @@ export default function NewMatchPage() {
         ["right", rightRef],
       ] as const) {
         const b = r.current?.getBoundingClientRect();
-        if (b && px >= b.left && px <= b.right && py >= b.top && py <= b.bottom) return k;
+        if (b && px >= b.left && px <= b.right && py >= b.top && py <= b.bottom)
+          return k;
       }
       return null;
     };
@@ -141,7 +160,9 @@ export default function NewMatchPage() {
       else if (p.type === "drop") {
         setHover(null);
         const side = which(p.position.x, p.position.y);
-        const vids = p.paths.filter((f) => VIDEO_EXT.some((x) => f.endsWith("." + x)));
+        const vids = p.paths.filter((f) =>
+          VIDEO_EXT.some((x) => f.endsWith("." + x)),
+        );
         if (side === "left") setLeft((prev) => [...prev, ...vids]);
         if (side === "right") setRight((prev) => [...prev, ...vids]);
       } else setHover(null);
@@ -179,55 +200,92 @@ export default function NewMatchPage() {
         <h1 className="text-2xl font-semibold">{t.files.title}</h1>
         <p className="mt-1 max-w-3xl text-sm text-muted">
           {t.files.intro}{" "}
-          <button className="text-accent hover:underline" onClick={() => go({ page: "tips" })}>
+          <button
+            className="text-accent hover:underline"
+            onClick={() => go({ page: "tips" })}
+          >
             {t.tips.link}
           </button>
         </p>
       </div>
       <div className="grid grid-cols-2 gap-4">
-        <SideBox
-          title={t.files.left}
-          files={left}
-          infos={leftInfo}
-          setFiles={setLeft}
-          boxRef={leftRef}
-          hover={hover === "left"}
-          lastDir={settings?.last_dirs?.left}
-          dirKey="left"
-        />
-        <SideBox
-          title={t.files.right}
-          files={right}
-          infos={rightInfo}
-          setFiles={setRight}
-          boxRef={rightRef}
-          hover={hover === "right"}
-          lastDir={settings?.last_dirs?.right ?? settings?.last_dirs?.left}
-          dirKey="right"
-        />
+        <div data-tour="videos-left">
+          <SideBox
+            title={t.files.left}
+            files={left}
+            infos={leftInfo}
+            setFiles={setLeft}
+            boxRef={leftRef}
+            hover={hover === "left"}
+            lastDir={settings?.last_dirs?.left}
+            dirKey="left"
+          />
+        </div>
+        <div data-tour="videos-right">
+          <SideBox
+            title={t.files.right}
+            files={right}
+            infos={rightInfo}
+            setFiles={setRight}
+            boxRef={rightRef}
+            hover={hover === "right"}
+            lastDir={settings?.last_dirs?.right ?? settings?.last_dirs?.left}
+            dirKey="right"
+          />
+        </div>
       </div>
-      <div className="card grid grid-cols-4 gap-4">
+      <div className="card grid grid-cols-4 gap-4" data-tour="videos-details">
         <div>
           <label className="label">{t.files.home}</label>
-          <input className="input" value={home} onChange={(e) => setHome(e.target.value)} placeholder="Wadi Degla" />
+          <input
+            className="input"
+            value={home}
+            onChange={(e) => setHome(e.target.value)}
+            placeholder="Wadi Degla"
+          />
         </div>
         <div>
           <label className="label">{t.files.away}</label>
-          <input className="input" value={away} onChange={(e) => setAway(e.target.value)} placeholder="Opponent" />
+          <input
+            className="input"
+            value={away}
+            onChange={(e) => setAway(e.target.value)}
+            placeholder="Opponent"
+          />
         </div>
         <div>
           <label className="label">{t.files.date}</label>
-          <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <input
+            className="input"
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+          />
         </div>
         <div>
           <label className="label">{t.files.name}</label>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={home && away ? `${home} vs ${away}` : "optional"} />
+          <input
+            className="input"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={home && away ? `${home} vs ${away}` : "optional"}
+          />
         </div>
       </div>
       <FootageWarnings left={leftInfo} right={rightInfo} />
-      {error && <ErrorBox message={error.m} details={error.d} onClose={() => setError(null)} />}
+      {error && (
+        <ErrorBox
+          message={error.m}
+          details={error.d}
+          onClose={() => setError(null)}
+        />
+      )}
       <div className="flex justify-end">
-        <button className="btn btn-primary" disabled={busy || !left.length || !right.length} onClick={create}>
+        <button
+          className="btn btn-primary"
+          disabled={busy || !left.length || !right.length}
+          onClick={create}
+        >
           {busy && <Spinner />} {t.files.next}
         </button>
       </div>
