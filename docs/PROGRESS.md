@@ -593,11 +593,20 @@ free, D: 63 GB free.
   outline step showed the loading card, then highlighted the right element; all 8 steps' highlight boxes matched
   their elements. Screenshots: `docs/tour/v032/`.
 
-## Status at the end of this session
-- CI 0.3.2-rc.2: Windows passed; arm64 self-check passed (only the time-limit wrapper was flagged - fixed);
-  **Intel Mac self-check hangs** (killed after 120 s). The self-check now prints each stage as it runs so the next
-  CI log shows where. rc.3 could not start: GitHub Actions billing / spending limit (see QUESTIONS.md).
-- Part 4 (fixed-name downloads, updater files in the `updater` pre-release, download table, public README in
-  `docs/public-releases/`) is implemented in `scripts/publish-public.sh` / `release-body.py` but not yet run.
-- Exports of all looks checked on the short pair (Panini, Curved, Flat 32:9 -> 3840x1080, Flat 16:9 -> 1920x1080).
-  The full-match pair is not yet checked.
+## Intel Mac hang (found by the new smoke test) and release
+- The Intel build's bundled ffmpeg never answered: CI stack sample showed sdl2-compat's start-up (pulled in by
+  libavdevice) failing to find libSDL3 and blocking on an error dialog - every export on an Intel Mac would have hung.
+  Fix: bundle libSDL3 as `Frameworks/libSDL3.dylib` (the name sdl2-compat tries first, `@loader_path`), tools get
+  `DYLD_FALLBACK_LIBRARY_PATH` to the bundle, the smoke test runs the bundled ffmpeg on its own and fails on a hang;
+  self-check tools/GPU have time limits. ONNX Runtime is absent on Intel Macs by design (no Microsoft build).
+- Build repo made public by the user (Actions minutes ran out after the first hang).
+- CI 0.3.2-rc.7 and the v0.3.2 release run: Windows, macOS arm64 and macOS Intel all passed the smoke tests
+  (Intel: FFmpeg 7.1.5, GPU found, 0 libraries from outside the bundle, quarantined launch OK).
+- **v0.3.2 published**: https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/tag/v0.3.2 - only the
+  three installers + source. Permanent `/releases/latest/download/...` links redirect to the v0.3.2 files (200).
+  Update files moved to the `updater` pre-release with versioned names; `latest.json` (same URL as before) offers
+  0.3.2 and the Windows update's signature verifies with the key in v0.3.1. Public README replaced by a simple
+  download page (crest, three links, install guide, requirements).
+- Exports of all looks checked on the short pair only; the full-match pair was not re-checked this round.
+- Clean-up: test profile, inspection downloads, regression files, local installers and logs deleted (~680 MB);
+  C: 20 GB free, D: 63 GB free.

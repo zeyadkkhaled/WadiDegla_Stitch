@@ -56,7 +56,7 @@ Each item: the question, the default chosen so work could continue.
     iPhone 11 main lenses fit equally well (49 %). If you know which phone filmed the left side, pick it once with
     "Change" in Venue setup.
 
-## v0.3.2 - GitHub Actions blocked by billing (2026-11-29)
+## v0.3.2 - GitHub Actions blocked by billing (2026-11-29) - RESOLVED: repo made public
 CI run 46255190764 (0.3.2-rc.3) was refused: "recent account payments have failed or your spending limit needs to
 be increased". The first test run's Intel Mac smoke test hung for ~3 h before it had a time limit, which likely used
 the private repo's macOS minutes (billed at 10x). **Needed from you:** raise the Actions spending limit (or fix the
