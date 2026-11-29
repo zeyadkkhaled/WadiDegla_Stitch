@@ -27,8 +27,7 @@ macro_rules! say {
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
         $r.push_str(&line);
-        $r.push('
-');
+        $r.push_str("\n");
     }};
 }
 
