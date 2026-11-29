@@ -42,6 +42,8 @@ if ls "$fw"/libSDL2*.dylib >/dev/null 2>&1; then
     chmod u+w "$fw/libSDL3.0.dylib"
     install_name_tool -id "@executable_path/../Frameworks/libSDL3.0.dylib" "$fw/libSDL3.0.dylib"
     dylibbundler -of -b -x "$fw/libSDL3.0.dylib" -d "$fw" -p @executable_path/../Frameworks/ -s "$brew_prefix/lib" >/dev/null
+    # sdl2-compat asks for "libSDL3.dylib" (no version) on macOS.
+    ln -sf libSDL3.0.dylib "$fw/libSDL3.dylib"
   else
     echo "::error::libSDL2 is bundled but libSDL3 was not found ($sdl3)"; exit 1
   fi
