@@ -71,12 +71,12 @@ impl Pose {
     fn apply(&self, r: &mut Renderer) {
         match &self.frame {
             Some(f) => {
-                r.set_projection(f.projection.engine_kind(), f.panini);
+                r.set_projection(f.projection.engine_kind(), f.param());
                 r.set_window(Some(f.window));
                 r.set_fov(crate::view::WINDOW_CLAMP_FOV);
             }
             None => {
-                r.set_projection(if self.cylindrical { 1 } else { 0 }, 1.0);
+                r.set_projection(if self.cylindrical { 1 } else { 0 }, 0.0);
                 r.set_window(None);
                 r.set_fov(self.fov);
             }

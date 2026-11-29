@@ -13,14 +13,20 @@ export default function StitchedPreview({
   version = 0,
   outline = false,
   pose = null,
+  aspect,
   hideViewToggle = false,
+  updating = false,
 }: {
   id: string;
   start?: number;
   version?: number;
   outline?: boolean;
   pose?: Pose | null;
+  /** Picture shape for a hand-set pose (width / height). */
+  aspect?: number;
   hideViewToggle?: boolean;
+  /** A change is being saved: show "Updating preview..." until the new picture is in. */
+  updating?: boolean;
 }) {
   const [view, setView] = useState<"full" | "wide">("full");
   const [img, setImg] = useState<string | null>(null);
@@ -29,19 +35,29 @@ export default function StitchedPreview({
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const playRef = useRef(false);
+  // Only the newest request may update the picture (older ones can finish later).
+  const seq = useRef(0);
+  const [loading, setLoading] = useState(0);
 
   const load = async (time: number | null, step: number | null) => {
-    const f = await api.stitchedFrame({ id, t: time, step, view, width: view === "full" ? 1600 : 1200, outline, pose });
-    setImg(f.image);
-    setT(f.t);
-    setDur(f.duration);
+    const n = ++seq.current;
+    setLoading((x) => x + 1);
+    try {
+      const f = await api.stitchedFrame({ id, t: time, step, view, width: view === "full" ? 1600 : 1200, outline, pose, aspect: pose ? aspect : undefined });
+      if (n !== seq.current) return;
+      setImg(f.image);
+      setT(f.t);
+      setDur(f.duration);
+    } finally {
+      setLoading((x) => x - 1);
+    }
   };
 
   useEffect(() => {
     setError(null);
     load(t, null).catch((e) => setError(errText(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, view, version, outline, pose?.yaw, pose?.pitch, pose?.fov, pose?.cylindrical, pose?.frame?.window.join(","), pose?.frame?.projection]);
+  }, [id, view, version, outline, aspect, pose?.yaw, pose?.pitch, pose?.fov, pose?.cylindrical, pose?.frame?.window.join(","), pose?.frame?.projection, pose?.frame?.curve, pose?.frame?.panini]);
 
   useEffect(() => {
     playRef.current = playing;
@@ -110,8 +126,18 @@ export default function StitchedPreview({
           {fmtTime(t)} / {fmtTime(dur)}
         </span>
       </div>
-      <div className="flex min-h-40 items-center justify-center overflow-hidden rounded-lg bg-black">
+      <div
+        className="relative flex min-h-40 items-center justify-center overflow-hidden rounded-lg bg-black"
+        data-tour-ready={img ? "true" : "false"}
+        data-preview-busy={updating || (loading > 0 && !playing) ? "true" : undefined}
+      >
         {img ? <img src={img} className="block w-full" /> : <Spinner />}
+        {img && (updating || (loading > 0 && !playing)) && (
+          <div className="absolute right-2 top-2 flex items-center gap-2 rounded-full bg-black/70 px-3 py-1 text-xs text-white">
+            <Spinner />
+            {tr.framing.updating}
+          </div>
+        )}
       </div>
       <input
         type="range"

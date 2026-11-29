@@ -225,12 +225,14 @@ jobs:
 
       # A release is only published when the packaged app really starts.
       - name: Smoke test the packaged app (macOS)
+        timeout-minutes: 10
         if: runner.os == 'macOS'
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: bash scripts/macos-smoke.sh "$(ls target/macos-out/*.dmg | head -1)"
 
       - name: Smoke test the installer (Windows)
+        timeout-minutes: 10
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -295,7 +297,7 @@ jobs:
       # Installers and update files are served from the PUBLIC releases repo
       # (the app downloads without logging in); this private repo keeps a copy.
       - name: latest.json
-        run: python3 scripts/make-latest-json.py "$TAG" artifacts notes.md "https://github.com/${PUBLIC_REPO}/releases/download/$TAG" > artifacts/latest.json && cat artifacts/latest.json
+        run: python3 scripts/make-latest-json.py "$TAG" artifacts notes.md "https://github.com/${PUBLIC_REPO}/releases/download/updater" > artifacts/latest.json && cat artifacts/latest.json
 
       - name: Archive release in this repo
         run: |

@@ -78,6 +78,15 @@ pub struct Venue {
     /// Colour for the solid fill style (sRGB 0..1).
     #[serde(default)]
     pub fill_color: Option<[f32; 3]>,
+    /// Curved: straightening k (0 = full cylinder, up to 0.6).
+    #[serde(default)]
+    pub curve: f32,
+    /// Flat (cropped): picture shape (width / height); None = the export's.
+    #[serde(default)]
+    pub flat_aspect: Option<f32>,
+    /// Projection alert closed by the user: (projection, severity then).
+    #[serde(default)]
+    pub alert_dismissed: Option<(crate::frame::Projection, f32)>,
 }
 
 fn default_panini() -> f32 {
@@ -140,7 +149,9 @@ impl Venue {
             self.adjust.map(|a| a.roll_deg),
             self.fill_style,
             self.fill_color,
-            4u8, // bump to invalidate caches when the solver changes
+            self.curve,
+            self.flat_aspect,
+            5u8, // bump to invalidate caches when the solver changes
         ))
         .unwrap_or_default();
         s.hash(&mut h);
@@ -152,38 +163,107 @@ impl Venue {
         self.calibration.as_ref().map(|c| crate::frame::calibration_with(c, &self.adjust))
     }
 
+    /// The projection in effect: one setting for every framing mode.
+    /// None = Auto. Older venues without one fall back to their Curved / Flat
+    /// switch outside Fit pitch.
+    pub fn effective_projection(&self) -> Option<crate::frame::Projection> {
+        use crate::frame::Projection;
+        match (self.projection, self.framing) {
+            (Some(p), _) => Some(p),
+            (None, crate::view::Framing::FitPitch) => None,
+            (None, _) => Some(if self.cylindrical { Projection::Curved } else { Projection::Flat }),
+        }
+    }
+
+    /// The picture's own shape when it is not the export's (Flat (cropped)
+    /// with a chosen aspect); None = fills the export size.
+    pub fn picture_aspect(&self) -> Option<f32> {
+        (self.effective_projection() == Some(crate::frame::Projection::Flat)).then_some(self.flat_aspect).flatten()
+    }
+
+    /// Fit margin for the outline (tighter when the empty areas are cropped).
+    pub fn fit_margin(&self) -> f32 {
+        if self.fill_style == crate::frame::FillStyle::Crop { 0.004 } else { 0.025 }
+    }
+
+    /// The three looks with their numbers, for the comparison strip and the
+    /// projection alert (same settings as the main preview).
+    pub fn projection_options(&self, w: u32, h: u32) -> anyhow::Result<Vec<crate::frame::ProjectionOption>> {
+        let cal = self.effective_calibration().ok_or_else(|| anyhow::anyhow!("the venue is not calibrated yet"))?;
+        let roi = self.field_roi.as_ref().filter(|r| r.left.len() >= 3 && r.right.len() >= 3).ok_or_else(|| anyhow::anyhow!("no field outline"))?;
+        let (iw, ih) = self.video_size.unwrap_or((cal.left.width, cal.left.height));
+        crate::view::projection_options(&cal, iw, ih, w as f32 / h as f32, roi, self.panini, self.curve, self.fit_margin(), self.flat_aspect)
+    }
+
     fn compute_view(&self, w: u32, h: u32) -> anyhow::Result<FullPitchView> {
+        use crate::frame::Projection;
+        use crate::view::Framing;
         let cal = self.effective_calibration().ok_or_else(|| anyhow::anyhow!("the venue is not calibrated yet"))?;
         let (iw, ih) = self.video_size.unwrap_or((cal.left.width, cal.left.height));
         let aspect = w as f32 / h as f32;
-        match (self.framing, &self.field_roi, self.manual_frame) {
-            (crate::view::Framing::Manual, _, Some(fr)) => {
-                // Same frame at another aspect: keep width and centre height.
-                let mut fr = fr;
-                let cy = 0.5 * (fr.window[2] + fr.window[3]);
-                let hh = (fr.window[1] - fr.window[0]) / aspect / 2.0;
-                fr.window[2] = cy - hh;
-                fr.window[3] = cy + hh;
-                return Ok(crate::view::view_from_frame(fr, aspect, crate::view::Framing::Manual));
+        let proj = self.effective_projection();
+        let roi_ok = self.field_roi.as_ref().is_some_and(|r| r.left.len() >= 3 && r.right.len() >= 3);
+        // Flat (cropped): the classic symmetric view, no empty areas, in every
+        // mode (Manual: pan / tilt / zoom by hand). Its own picture shape.
+        if proj == Some(Projection::Flat) {
+            let fa = self.flat_aspect.unwrap_or(aspect);
+            if self.framing == Framing::Manual
+                && let Some((yaw, pitch, fov)) = self.manual
+            {
+                return Ok(FullPitchView {
+                    yaw,
+                    pitch,
+                    fov,
+                    max_fov: fov,
+                    aspect: fa,
+                    field_cut_left: None,
+                    field_cut_right: None,
+                    framing: Framing::Manual,
+                    fill: true,
+                    cylindrical: false,
+                    frame: None,
+                    sig: 0,
+                    fill_style: 0,
+                    fill_color: crate::frame::BRAND_BLACK,
+                });
             }
-            (crate::view::Framing::FitPitch, Some(roi), _) if roi.left.len() >= 3 && roi.right.len() >= 3 => {
-                let margin = if self.fill_style == crate::frame::FillStyle::Crop { 0.004 } else { 0.025 };
-                let fr = match self.projection {
+            return crate::view::flat_cropped(&cal, iw, ih, fa);
+        }
+        match self.framing {
+            Framing::Manual => {
+                if let Some(mut fr) = self.manual_frame {
+                    // Same frame at another aspect: keep width and centre height.
+                    let cy = 0.5 * (fr.window[2] + fr.window[3]);
+                    let hh = (fr.window[1] - fr.window[0]) / aspect / 2.0;
+                    fr.window[2] = cy - hh;
+                    fr.window[3] = cy + hh;
+                    return Ok(crate::view::view_from_frame(fr, aspect, Framing::Manual));
+                }
+            }
+            Framing::FitPitch if roi_ok => {
+                let roi = self.field_roi.as_ref().expect("checked");
+                let margin = self.fit_margin();
+                let fr = match proj {
+                    Some(Projection::Curved) => crate::frame::fit_frame(&cal, roi, Projection::Curved, self.curve, aspect, margin),
                     Some(p) => crate::frame::fit_frame(&cal, roi, p, self.panini, aspect, margin),
-                    None => crate::view::projection_options(&cal, iw, ih, aspect, roi, self.panini).map(|o| o[0].frame),
+                    None => crate::view::fit_options(&cal, iw, ih, aspect, roi, self.panini, self.curve, margin).map(|o| o[0].frame),
                 };
                 match fr {
-                    Ok(fr) => return Ok(crate::view::view_from_frame(fr, aspect, crate::view::Framing::FitPitch)),
+                    Ok(fr) => return Ok(crate::view::view_from_frame(fr, aspect, Framing::FitPitch)),
                     Err(e) => log::warn!("window fit failed ({e:#}); falling back to the symmetric solver"),
                 }
             }
             _ => {}
         }
+        // No empty areas (or no outline): the classic symmetric solver, curved
+        // unless Flat was chosen (Panini is fitted to the whole pitch and is not
+        // offered here).
         self.compute_view_legacy(w, h, &cal)
     }
 
     fn compute_view_legacy(&self, w: u32, h: u32, cal: &MatchCalibration) -> anyhow::Result<FullPitchView> {
         let cal = cal.clone();
+        let cylindrical = self.effective_projection() != Some(crate::frame::Projection::Flat);
         let (iw, ih) = self.video_size.unwrap_or((cal.left.width, cal.left.height));
         let aspect = w as f32 / h as f32;
         let v = match (self.framing, &self.field_roi, self.manual) {
@@ -198,7 +278,7 @@ impl Venue {
                     field_cut_right: None,
                     framing: crate::view::Framing::Manual,
                     fill: true,
-                    cylindrical: self.cylindrical,
+                    cylindrical,
                     frame: None,
                     sig: 0,
                     fill_style: 0,
@@ -209,7 +289,7 @@ impl Venue {
                 v
             }
             (crate::view::Framing::FitPitch, Some(roi), _) if roi.left.len() >= 3 && roi.right.len() >= 3 => {
-                crate::view::solve_fit_pitch(&cal, iw, ih, aspect, roi, 0.025, self.cylindrical)?
+                crate::view::solve_fit_pitch(&cal, iw, ih, aspect, roi, 0.025, cylindrical)?
             }
             _ => crate::view::solve_full_pitch(
                 &cal,
@@ -217,7 +297,7 @@ impl Venue {
                 ih,
                 &crate::view::SolveOptions {
                     aspect,
-                    cylindrical: self.cylindrical,
+                    cylindrical,
                     ..Default::default()
                 },
             )?,

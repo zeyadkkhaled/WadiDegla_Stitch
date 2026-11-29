@@ -535,3 +535,60 @@ https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/tag/v0.3.1 - 
 the "New: a guided tour ... Restart it from Help" notes, and the Windows installer's signature verifies with the key
 in v0.3.0. Clean-up: test profile (158 MB), local installers (86 MB), build log and downloads deleted; C: 9.7 GB
 free, D: 63 GB free.
+
+# v0.3.2 - Fix round (2026-11-29)
+
+## Part 1 - Mac app crashed at start-up
+- **Cause** (found with two new scripts that read the Mach-O files of the v0.1-v0.3.1 bundles directly,
+  `scripts/macho-deps.py` and `scripts/macho-sigcheck.py`): every library path, rpath and version name was fine and
+  self-contained, but the app was **ad-hoc signed with the hardened runtime** (`--options runtime`). Library
+  validation then only loads libraries signed by Apple or the same Team ID - ad-hoc signatures have none - so dyld
+  refused the first bundled library, libavutil, and the app died before its window.
+- **Fix** (`scripts/macos-package.sh`): Homebrew dependencies bundled with extra search paths; signed inside-out
+  (every Mach-O in Frameworks/Resources, then the app); ad-hoc builds without the hardened runtime; a real Developer
+  ID (later) gets the runtime plus `macos-entitlements.plist` (ONNX Runtime is signed by Microsoft). The build fails
+  if any Mach-O points outside the bundle (other than /usr/lib, /System) or any signature is stale.
+- **`--self-check [report]`**: headless start that loads FFmpeg (libraries + bundled tools), ONNX Runtime + the AI
+  model, and the GPU, prints versions and exits 0/1 (GPU limited to 30 s).
+- **Smoke tests gate the release** (`scripts/macos-smoke.sh`, Windows step in `release.yml`): mount the DMG, copy
+  the app, static checks, launch with `DYLD_PRINT_LIBRARIES=1` (fails on libraries from outside the bundle), then
+  add the quarantine attribute a browser download gets and launch again; Windows installs the NSIS installer
+  silently and runs `--self-check`. Each step has a 10-minute limit; the publish job only runs when all builds pass.
+- CI test run (0.3.2-rc.1, not published): **macOS arm64 passed** (FFmpeg 8.1.3, ONNX Runtime CPU, "Apple
+  Paravirtual device", 17 libraries from the bundle, 0 from outside, quarantined launch OK); **Windows passed**
+  (DirectML + CPU). The Intel Mac step hung (no time limit then) - limits added, re-run below.
+- `docs/INSTALL.md`: "If the Mac app doesn't open" (download 0.3.2 once by hand, Gatekeeper, crash report via
+  Report... or Console > Crash Reports, `--self-check`).
+
+## Part 2 - Projections
+- One projection setting for every mode (old Curved/Flat switch of "No empty areas" folded in; old venues map
+  over). Buttons: Auto, Panini, Curved (stretched), Flat (cropped); greyed with a reason where a look can't apply
+  (Fit pitch: Flat; No empty areas: Auto, Panini; Manual: Auto).
+- **Flat (cropped)** = the classic v0.1/v0.2 symmetric no-empty flat view (same solver), with pan / tilt / zoom and
+  picture shape (32:9, 21:9, 16:9 - the export then has that shape). The extreme "Flat fitted to the whole pitch"
+  is no longer offered; Manual Flat zoomed out past edges x3 shows a red warning.
+- **Curved (stretched)** = the v0.2 cylinder, plus a curvature slider (engine patch 8: straightening k, 0 = old
+  cylinder), tilt, zoom, edges by hand.
+- **Panini unchanged**: regression render of the same frame before/after - identical window
+  [-1.5748, 1.5062, -0.6869, 0.1796], Auto still picks the same frame, **SSIM 1.000000**.
+- Comparison strip renders the three looks with the venue's current settings and numbers (edges, filled, cut off).
+- **Alert thresholds (final)**, from the same numbers Auto uses: Flat - pitch outline cut off > 10 %, edges
+  stretched > x3, or > 15 % of the frame filled; Curved - far-touchline bend > 4 % of the picture height, or score
+  > 0.5 worse than Panini. Panini never warns; "Recommended" goes to the lowest overall score. Closing (x) is stored
+  per venue and the alert returns only if the numbers get worse.
+  Short test pair: Panini edges x1.62, 8.7 % filled, bend 2.6 % - Recommended, no alert; Curved bend 4.3 % - alert
+  "Touchlines bend noticeably"; Flat (cropped) 25.9 % cut off - alert "About 26 % of the pitch is cut off".
+  The no-alert case is Panini (an alert is tied to the look, so a tighter Manual Flat still warns about Flat).
+- **Preview refresh**: newest request wins, "Updating preview..." badge; solver results cached.
+  `app/e2e/projection-preview.mjs` clicks through 11 mode/projection changes and checks the picture changed:
+  all pass; most switches 0.9-1.4 s, Auto and Manual-Curved ~2.3 s (first No-empty solve ~1.2 s with cache).
+- Screenshots: `docs/framing/v032/alert_{curved,flat,panini}_{dark,light}.png`.
+
+## Part 3 - Tour waits for slow parts
+- Async parts set `data-tour-ready` (preview, outline editor, comparison strip, framing panel); a step shows only
+  when its element is present, visible, non-zero and ready; meanwhile no dimming, a centred "Loading the
+  preview..." card with the gazelle; continues by itself; after 30 s "Continue anyway" / "Skip this tip";
+  ResizeObserver + MutationObserver re-attach a replaced element; the Venue tour waits for running jobs, the
+  Framing tour for the comparison numbers. Test copy with `PANO_TEST_DELAY_MS=15000` (test-only env var): the
+  outline step showed the loading card, then highlighted the right element; all 8 steps' highlight boxes matched
+  their elements. Screenshots: `docs/tour/v032/`.

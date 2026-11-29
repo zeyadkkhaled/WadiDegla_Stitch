@@ -479,7 +479,15 @@ fn main() -> Result<()> {
                     "curved" => fit_frame(&cal, &roi, Projection::Curved, panini, aspect, 0.025)?,
                     "panini" => fit_frame(&cal, &roi, Projection::Panini, panini, aspect, 0.025)?,
                     _ => {
-                        let opts = view::projection_options(&cal, i.width, i.height, aspect, &roi, panini)?;
+                        let all = view::projection_options(&cal, i.width, i.height, aspect, &roi, panini, 0.0, 0.025, None)?;
+                        for o in &all {
+                            eprintln!(
+                                "option {:?}: growth {:.2}, empty {:.1} %, cut off {:.1} %, bend {:.1} %, recommended {}, warning {:?}",
+                                o.frame.projection, o.edge_growth, o.empty * 100.0, o.outside * 100.0, o.bend * 100.0, o.recommended, o.warning
+                            );
+                        }
+                        // Auto = the best whole-pitch fit, as the app does.
+                        let opts = view::fit_options(&cal, i.width, i.height, aspect, &roi, panini, 0.0, 0.025)?;
                         for o in &opts {
                             eprintln!(
                                 "{:?}: edges {:?} deg, edge growth {:.2}, empty {:.1} %, score {:.2}",

@@ -32,6 +32,7 @@ export default function RoiEditor({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [nat, setNat] = useState<[number, number]>([1920, 1080]);
+  const [loaded, setLoaded] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<[number, number]>([0, 0]); // px, in container space
   const [sel, setSel] = useState<number | null>(null);
@@ -300,8 +301,8 @@ export default function RoiEditor({
   const ry = (px: number) => (px / (bh * zoom)) * 100;
 
   return (
-    <div>
-      <div className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted" data-tour="venue-outline-tools">
+    <div data-tour-ready={loaded ? "true" : "false"}>
+      <div className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted" data-tour="venue-outline-tools" data-tour-ready={loaded ? "true" : "false"}>
         <span className="mr-auto font-medium text-ink">{label}</span>
         <button className="btn btn-xs" title={t.roi.undoTip} disabled={!past.current.length} onClick={undo}>
           {t.roi.undo}
@@ -338,7 +339,10 @@ export default function RoiEditor({
             src={image}
             className="block w-full select-none"
             draggable={false}
-            onLoad={(e) => setNat([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])}
+            onLoad={(e) => {
+              setNat([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight]);
+              setLoaded(true);
+            }}
           />
           <svg className="absolute inset-0 h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none">
             {pts.length >= 3 && (

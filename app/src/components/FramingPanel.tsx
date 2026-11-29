@@ -10,6 +10,7 @@ import {
   type FramingGeometry,
   type Pose,
   type ProjectionOption,
+  type ProjectionWarning,
   type Venue,
 } from "../api";
 import {
@@ -211,55 +212,90 @@ function Overview({
   );
 }
 
-/** Small preview of one projection option. */
+/** Pose that renders a projection option's view (fitted frame or classic flat). */
+function optionPose(o: ProjectionOption): Pose {
+  const v = o.view;
+  if (v && !v.frame)
+    return { yaw: v.yaw, pitch: v.pitch, fov: v.fov, cylindrical: false, fill: true, frame: null };
+  return { yaw: o.frame.yaw, pitch: 0, fov: 20, fill: true, frame: v?.frame ?? o.frame };
+}
+
+/** Small preview of one projection option, rendered with the venue's current
+ *  settings (colour, seam, fill style) like the main preview. */
 function OptionCard({
   matchId,
   opt,
+  stamp,
   selected,
-  best,
   onPick,
 }: {
   matchId: string;
   opt: ProjectionOption;
+  stamp: string;
   selected: boolean;
-  best: boolean;
   onPick: () => void;
 }) {
   const [img, setImg] = useState<string | null>(null);
+  const aspect = opt.view?.aspect ?? ASPECT;
   useEffect(() => {
-    const pose: Pose = {
-      yaw: opt.frame.yaw,
-      pitch: 0,
-      fov: 20,
-      fill: true,
-      frame: opt.frame,
-    };
     api
-      .stitchedFrame({ id: matchId, t: null, view: "full", width: 640, pose })
+      .stitchedFrame({ id: matchId, t: null, view: "full", width: 640, pose: optionPose(opt), aspect })
       .then((f) => setImg(f.image))
       .catch(() => setImg(null));
-  }, [matchId, opt.frame]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matchId, JSON.stringify(opt.frame), JSON.stringify(opt.view), stamp]);
   return (
     <button
       onClick={onPick}
+      data-option={opt.frame.projection}
       className={`overflow-hidden rounded-xl border text-left transition ${selected ? "border-accent ring-1 ring-accent" : "border-line hover:border-muted"}`}
     >
-      <div className="aspect-[32/9] bg-black">
-        {img ? <img src={img} className="h-full w-full object-cover" /> : null}
+      <div className="flex aspect-[32/9] items-center justify-center bg-black">
+        {img ? <img src={img} className="max-h-full max-w-full object-contain" /> : <Spinner />}
       </div>
-      <div className="flex items-center justify-between px-3 py-2 text-xs">
-        <span className="font-medium text-ink">
+      <div className="px-3 py-2 text-xs">
+        <div className="font-medium text-ink">
           {PROJ_LABEL(opt.frame.projection)}{" "}
-          {best && <span className="chip ml-1">{t.framing.best}</span>}
-        </span>
-        <span className="text-muted">
+          {opt.recommended && <span className="chip ml-1">{t.framing.recommended}</span>}
+        </div>
+        <div className="text-muted">
           {t.framing.stretch.replace("{g}", opt.edge_growth.toFixed(1))} ·{" "}
           {t.framing.filled.replace("{p}", (opt.empty * 100).toFixed(0))}
-        </span>
+          {opt.outside > 0.005 && <> · {t.framing.cutOff.replace("{p}", (opt.outside * 100).toFixed(0))}</>}
+        </div>
       </div>
     </button>
   );
 }
+
+/** Specific text for a projection alert. */
+function warnText(w: ProjectionWarning): string {
+  const s = t.framing.warn;
+  const p = (w.value * 100).toFixed(0);
+  switch (w.kind) {
+    case "cut":
+      return s.cut.replace("{p}", p);
+    case "stretch":
+      return s.stretch.replace("{g}", w.value.toFixed(1));
+    case "fill":
+      return s.fill.replace("{p}", p);
+    case "bend":
+      return s.bend;
+    default:
+      return s.worse;
+  }
+}
+
+const DEG = 180 / Math.PI;
+/** Edge growth of a flat picture: 1 / cos^2 of half the horizontal angle. */
+function flatGrowth(fovDeg: number, aspect: number) {
+  const half = Math.atan(aspect * Math.tan(fovDeg / 2 / DEG));
+  return 1 / Math.cos(half) ** 2;
+}
+const hfovOf = (fovDeg: number, aspect: number) => 2 * Math.atan(aspect * Math.tan(fovDeg / 2 / DEG)) * DEG;
+const vfovOf = (hfovDeg: number, aspect: number) => 2 * Math.atan(Math.tan(hfovDeg / 2 / DEG) / aspect) * DEG;
+
+type Patch = Partial<Parameters<typeof api.setVenueFraming>[0]>;
 
 function AdjustSlider({
   label,
@@ -300,6 +336,7 @@ function AdjustSlider({
   );
 }
 
+
 export default function FramingPanel({
   matchId,
   venue,
@@ -311,7 +348,9 @@ export default function FramingPanel({
   onChange: (v: Venue) => void;
   start: number;
 }) {
-  useStepTour("framing");
+  // The framing tips wait until the looks are worked out (no busy screen).
+  const [optsReady, setOptsReady] = useState(false);
+  useStepTour("framing", optsReady);
   const s = t.framing;
   const current = venue.full_pitch_views.find(([k]) => k === "3840x1080")?.[1];
   const [busy, setBusy] = useState(false);
@@ -325,17 +364,42 @@ export default function FramingPanel({
   );
   const [seam, setSeam] = useState(venue.seam_offset ?? 0);
   const [blend, setBlend] = useState<number>(venue.blend ?? 0.1);
-  const isManual = venue.framing === "manual";
-  const projChoice: "auto" | Projection = venue.projection ?? "auto";
   const panini = venue.panini ?? 1;
+  const curve = venue.curve ?? 0;
+  const flatAspect = venue.flat_aspect ?? ASPECT;
 
-  // Manual frame being edited (from the saved manual frame, else the current view).
-  const baseFrame: Frame | null = venue.manual_frame ?? current?.frame ?? null;
-  const [edit, setEdit] = useState<Frame | null>(baseFrame);
-  useEffect(
-    () => setEdit(venue.manual_frame ?? current?.frame ?? null),
-    [venue.manual_frame, current?.frame],
-  );
+  // One projection setting for every mode (the old Curved / Flat switch of
+  // "No empty areas" is folded in). `look` is what is actually shown.
+  const effective: "auto" | Projection =
+    venue.projection ??
+    (venue.framing === "fit_pitch" ? "auto" : venue.cylindrical ? "curved" : "flat");
+  const mode: Framing =
+    effective === "flat" && venue.framing === "fit_pitch" ? "no_empty" : venue.framing;
+  const isManual = mode === "manual";
+  let choice: "auto" | Projection = effective;
+  if (mode === "no_empty" && (choice === "auto" || choice === "panini")) choice = "curved";
+  if (mode === "manual" && choice === "auto") choice = current?.frame?.projection ?? "panini";
+  const optFor = (p: Projection) => opts?.find((o) => o.frame.projection === p);
+  const fitBest = opts
+    ?.filter((o) => o.frame.projection !== "flat")
+    .sort((a, b) => a.score - b.score)[0]?.frame.projection;
+  const autoPick: Projection =
+    (mode === "fit_pitch" ? current?.frame?.projection : undefined) ?? fitBest ?? "panini";
+  const look: Projection = choice === "auto" ? autoPick : choice;
+
+  // Edge-based frame (Panini / Curved) being edited.
+  const [edit, setEdit] = useState<Frame | null>(venue.manual_frame ?? current?.frame ?? null);
+  const [editDirty, setEditDirty] = useState(false);
+  // Flat (cropped) pose being edited: [yaw rad, pitch rad, vertical fov deg].
+  const [flatEdit, setFlatEdit] = useState<[number, number, number] | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (timer.current !== undefined) return; // still editing: keep the local values
+    setEdit(venue.manual_frame ?? current?.frame ?? null);
+    setEditDirty(false);
+    setFlatEdit(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [venue.updated]);
 
   useEffect(() => {
     api
@@ -343,30 +407,34 @@ export default function FramingPanel({
       .then(setGeo)
       .catch(() => setGeo(null));
   }, [venue.id, venue.updated]);
-  useEffect(() => {
-    setOpts(null);
-    api
-      .projectionOptions(venue.id)
-      .then(setOpts)
-      .catch(() => setOpts([]));
-  }, [
-    venue.id,
+  const optsKey = JSON.stringify([
     venue.field_roi,
     panini,
-    JSON.stringify(venue.adjust?.map((a) => a.roll_deg)),
+    curve,
+    venue.flat_aspect,
+    venue.fill_style,
+    venue.adjust?.map((a) => a.roll_deg),
   ]);
+  useEffect(() => {
+    let alive = true;
+    api
+      .projectionOptions(venue.id)
+      .then((o) => alive && setOpts(o))
+      .catch(() => alive && setOpts([]))
+      .finally(() => alive && setOptsReady(true));
+    return () => {
+      alive = false;
+    };
+  }, [venue.id, optsKey]);
 
-  const apply = async (
-    patch: Partial<Parameters<typeof api.setVenueFraming>[0]>,
-    confirmed = false,
-  ) => {
+  const apply = async (patch: Patch, confirmed = false) => {
     setBusy(true);
     setError(null);
     try {
       const v = await api.setVenueFraming({
         venue_id: venue.id,
-        framing: venue.framing,
-        cylindrical: venue.cylindrical,
+        framing: mode,
+        cylindrical: look !== "flat",
         manual: null,
         confirmed,
         ...patch,
@@ -379,26 +447,69 @@ export default function FramingPanel({
       setBusy(false);
     }
   };
-
-  const setEdges = (e: { left: number; right: number; mid: number }) => {
-    const p =
-      edit?.projection ?? (projChoice === "auto" ? "panini" : projChoice);
-    const f = fromEdges(
-      p,
-      panini,
-      geo?.centre_yaw ?? edit?.yaw ?? 0,
-      e.left,
-      e.right,
-      e.mid,
-      ASPECT,
-    );
-    if (f) setEdit(f);
+  /** Save shortly after the last slider change. */
+  const later = (patch: Patch) => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      apply(patch);
+    }, 400);
   };
-  const editEdges = edit
-    ? { left: edges(edit)[0], right: edges(edit)[1], mid: midLat(edit) }
-    : null;
-  const saveManual = (f: Frame | null = edit) =>
-    f && apply({ framing: "manual", manual_frame: f });
+
+  // ---- Panini / Curved: edges
+  const paramFor = (p: Projection) => (p === "curved" ? curve : panini);
+  const editEdges = edit ? { left: edges(edit)[0], right: edges(edit)[1], mid: midLat(edit) } : null;
+  const setEdges = (e: Edges, save = true) => {
+    const p: Projection = look === "flat" ? "panini" : look;
+    const f = fromEdges(p, paramFor(p), geo?.centre_yaw ?? edit?.yaw ?? 0, e.left, e.right, e.mid, ASPECT);
+    if (!f) return;
+    setEdit(f);
+    setEditDirty(true);
+    if (save) later({ framing: "manual", projection: p, manual_frame: f });
+  };
+  const saveManual = (f: Frame | null | undefined) =>
+    f && apply({ framing: "manual", projection: f.projection, manual_frame: f });
+
+  // ---- Flat (cropped): pan / tilt / zoom
+  const flatView = optFor("flat")?.view;
+  const flatNow: [number, number, number] | null =
+    flatEdit ??
+    (venue.manual && isManual
+      ? venue.manual
+      : current && !current.frame
+        ? [current.yaw, current.pitch, current.fov]
+        : flatView
+          ? [flatView.yaw, flatView.pitch, flatView.fov]
+          : null);
+  const setFlat = (pose: [number, number, number]) => {
+    setFlatEdit(pose);
+    later({ framing: "manual", projection: "flat", manual: pose });
+  };
+  const centre = geo?.centre_yaw ?? current?.yaw ?? 0;
+
+  /** "Manual" / "No, adjust by hand": keep the current look, set it by hand. */
+  const goManual = () => {
+    if (look === "flat") {
+      if (flatNow) apply({ framing: "manual", projection: "flat", manual: flatNow });
+    } else saveManual(edit?.projection === look ? edit : (current?.frame ?? optFor(look)?.frame));
+  };
+
+  const pickProjection = (p: "auto" | Projection) => {
+    if (mode !== "manual" || p === "auto") return apply({ projection: p });
+    if (p === "flat") return apply({ projection: "flat", manual: flatNow });
+    const f =
+      editEdges && edit && look !== "flat"
+        ? fromEdges(p, paramFor(p), edit.yaw, editEdges.left, editEdges.right, editEdges.mid, ASPECT)
+        : optFor(p)?.frame;
+    return apply({ projection: p, manual_frame: f ?? null });
+  };
+  const disabledWhy = (p: "auto" | Projection): string | null => {
+    if (mode === "fit_pitch" && p === "flat") return s.disabled.flatFit;
+    if (mode === "no_empty" && p === "panini") return s.disabled.paniniNoEmpty;
+    if (mode === "no_empty" && p === "auto") return s.disabled.autoNoEmpty;
+    if (mode === "manual" && p === "auto") return s.disabled.autoManual;
+    return null;
+  };
 
   // Per-camera adjustments: save shortly after the last change.
   const firstAdjust = useRef(true);
@@ -407,26 +518,37 @@ export default function FramingPanel({
       firstAdjust.current = false;
       return;
     }
-    const h = setTimeout(
-      () => apply({ adjust, seam_offset: seam, blend }),
-      500,
-    );
+    const h = setTimeout(() => apply({ adjust, seam_offset: seam, blend }), 500);
     return () => clearTimeout(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(adjust), seam, blend]);
 
-  const previewPose: Pose | null = useMemo(
-    () =>
-      isManual && edit
-        ? { yaw: edit.yaw, pitch: 0, fov: 20, fill: true, frame: edit }
-        : null,
-    [isManual, edit],
-  );
-  const bestProj = opts?.[0]?.frame.projection;
-  const cornerText =
-    geo?.corner_warnings.map((c) =>
-      c === "left" ? s.cornerLeft : s.cornerRight,
-    ) ?? [];
+  const previewPose: Pose | null = useMemo(() => {
+    if (look === "flat")
+      return flatEdit
+        ? { yaw: flatEdit[0], pitch: flatEdit[1], fov: flatEdit[2], cylindrical: false, fill: true, frame: null }
+        : null;
+    return (isManual || editDirty) && edit ? { yaw: edit.yaw, pitch: 0, fov: 20, fill: true, frame: edit } : null;
+  }, [look, flatEdit, isManual, editDirty, edit]);
+
+  // Alert for a poor Flat (cropped) / Curved choice (Panini never warns).
+  const warning = look === "panini" ? null : (optFor(look)?.warning ?? null);
+  const dismissed =
+    !!warning &&
+    !!venue.alert_dismissed &&
+    venue.alert_dismissed[0] === look &&
+    warning.severity <= venue.alert_dismissed[1] + 0.05;
+  const showAlert = !!warning && !dismissed;
+  const manualFlatG = look === "flat" && isManual && flatNow ? flatGrowth(flatNow[2], flatAspect) : 1;
+  const note =
+    choice === "auto"
+      ? s.note.auto.replace("{p}", PROJ_LABEL(autoPick))
+      : look === "panini"
+        ? optFor("panini")?.recommended
+          ? s.note.paniniBest
+          : s.note.panini
+        : s.note[look];
+  const cornerText = geo?.corner_warnings.map((c) => (c === "left" ? s.cornerLeft : s.cornerRight)) ?? [];
 
   const setAdj = (i: 0 | 1, k: keyof CameraAdjust, v: number) =>
     setAdjust((a) => {
@@ -436,9 +558,9 @@ export default function FramingPanel({
     });
 
   return (
-    <Section title={s.title} right={busy ? <Spinner /> : null}>
+    <Section title={s.title} right={busy ? <Spinner /> : null} ready={opts !== null}>
       {/* Mode + projection */}
-      <div className="mb-3 flex flex-wrap items-center gap-6 text-sm">
+      <div className="mb-2 flex flex-wrap items-center gap-6 text-sm">
         <div className="flex items-center gap-2" title={s.framingTip}>
           <span className="label mb-0">{s.framing}</span>
           {(
@@ -451,189 +573,141 @@ export default function FramingPanel({
             <button
               key={k}
               disabled={busy}
-              className={`btn btn-sm ${venue.framing === k ? "btn-primary" : ""}`}
+              data-mode={k}
+              className={`btn btn-sm ${mode === k ? "btn-primary" : ""}`}
               onClick={() =>
                 k === "manual"
-                  ? saveManual(edit ?? baseFrame ?? opts?.[0]?.frame ?? null)
-                  : apply({ framing: k })
+                  ? goManual()
+                  : k === "fit_pitch"
+                    ? apply({ framing: k, projection: look === "flat" ? "auto" : undefined })
+                    : apply({ framing: k, projection: look === "curved" ? "curved" : "flat" })
               }
             >
               {label}
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2" title={s.projectionTip}>
+        <div className="flex items-center gap-2" title={s.projectionTip} data-tour="framing-projection">
           <span className="label mb-0">{s.projection}</span>
-          {(["auto", "panini", "curved", "flat"] as const).map((p) => (
-            <button
-              key={p}
-              disabled={busy}
-              className={`btn btn-sm ${projChoice === p ? "btn-primary" : ""}`}
-              onClick={() => {
-                if (isManual && edit && p !== "auto" && editEdges) {
-                  const f = fromEdges(
-                    p,
-                    panini,
-                    edit.yaw,
-                    editEdges.left,
-                    editEdges.right,
-                    editEdges.mid,
-                    ASPECT,
-                  );
-                  apply({ projection: p, manual_frame: f });
-                } else apply({ projection: p });
-              }}
-            >
-              {p === "auto"
-                ? `${s.auto}${bestProj ? ` (${PROJ_LABEL(bestProj)})` : ""}`
-                : PROJ_LABEL(p)}
-            </button>
-          ))}
+          {(["auto", "panini", "curved", "flat"] as const).map((p) => {
+            const why = disabledWhy(p);
+            const rec = p !== "auto" && optFor(p)?.recommended;
+            return (
+              <button
+                key={p}
+                disabled={busy || !!why}
+                title={why ?? undefined}
+                data-projection={p}
+                className={`btn btn-sm ${choice === p ? "btn-primary" : ""} ${why ? "cursor-not-allowed opacity-40" : ""}`}
+                onClick={() => pickProjection(p)}
+              >
+                {p === "auto" ? `${s.auto}${mode === "fit_pitch" ? ` (${PROJ_LABEL(autoPick)})` : ""}` : PROJ_LABEL(p)}
+                {rec && <span className="chip ml-1.5 py-0 text-[10px]">{s.recommended}</span>}
+              </button>
+            );
+          })}
         </div>
-        {(projChoice === "panini" ||
-          (projChoice === "auto" && bestProj === "panini")) && (
-          <label
-            className="flex w-56 items-center gap-2 text-xs text-muted"
-            title={s.paniniTip}
-          >
-            {s.strength}
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              defaultValue={panini}
-              className="flex-1 accent-[var(--accent)]"
-              onMouseUp={(e) =>
-                apply({ panini: Number((e.target as HTMLInputElement).value) })
-              }
-            />
-            <span className="w-8 tabular-nums">{panini.toFixed(2)}</span>
-          </label>
-        )}
-        <button
-          className="btn btn-sm ml-auto"
-          disabled={busy}
-          onClick={() => apply({ reset: true })}
-          title={s.resetTip}
-        >
+        <button className="btn btn-sm ml-auto" disabled={busy} onClick={() => apply({ reset: true })} title={s.resetTip}>
           {s.reset}
         </button>
       </div>
-      <p className="mb-3 text-xs text-muted">
-        {venue.framing === "fit_pitch"
-          ? s.fitHelp
-          : venue.framing === "no_empty"
-            ? s.noEmptyHelp
-            : s.manualHelp}
-      </p>
 
-      {/* Projection comparison */}
-      {venue.framing !== "no_empty" && (
-        <div className="mb-4" data-tour="framing-compare">
-          <div className="mb-1 text-xs font-medium text-muted">{s.compare}</div>
-          {opts === null ? (
-            <Spinner />
-          ) : opts.length ? (
-            <div className="grid grid-cols-3 gap-3">
-              {opts.map((o, i) => (
-                <OptionCard
-                  key={o.frame.projection}
-                  matchId={matchId}
-                  opt={o}
-                  best={i === 0}
-                  selected={
-                    projChoice === o.frame.projection ||
-                    (projChoice === "auto" && i === 0)
-                  }
-                  onPick={() =>
-                    apply({
-                      projection: o.frame.projection,
-                      framing: isManual ? "manual" : "fit_pitch",
-                      manual_frame: isManual ? o.frame : undefined,
-                    })
-                  }
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="text-xs text-muted">{s.needOutline}</div>
-          )}
-        </div>
-      )}
-
-      {/* Manual: overview with draggable edges + convenience sliders */}
-      {isManual && edit && geo && editEdges && (
-        <div className="mb-4 space-y-3">
-          <Overview
-            matchId={matchId}
-            geo={geo}
-            frame={edit}
-            onEdges={setEdges}
-            onCommit={() => saveManual()}
-          />
-          <div className="grid grid-cols-3 gap-4">
-            <AdjustSlider
-              label={s.pan}
-              value={(editEdges.left + editEdges.right) / 2}
-              min={-60}
-              max={60}
-              step={0.5}
-              fmt={(v) => `${v.toFixed(1)}°`}
-              onChange={(v) => {
-                const c = (editEdges.left + editEdges.right) / 2;
-                setEdges({
-                  ...editEdges,
-                  left: editEdges.left + v - c,
-                  right: editEdges.right + v - c,
-                });
-              }}
-            />
-            <AdjustSlider
-              label={s.tilt}
-              value={editEdges.mid}
-              min={-45}
-              max={20}
-              step={0.5}
-              fmt={(v) => `${v.toFixed(1)}°`}
-              onChange={(v) => setEdges({ ...editEdges, mid: v })}
-            />
-            <AdjustSlider
-              label={s.zoomWidth}
-              value={editEdges.right - editEdges.left}
-              min={40}
-              max={200}
-              step={1}
-              fmt={(v) => `${v.toFixed(0)}°`}
-              onChange={(v) => {
-                const c = (editEdges.left + editEdges.right) / 2;
-                setEdges({ ...editEdges, left: c - v / 2, right: c + v / 2 });
-              }}
-            />
-          </div>
-          <div className="flex items-center gap-3 text-xs text-muted">
-            <span>
-              {s.edgesNow
-                .replace("{l}", editEdges.left.toFixed(1))
-                .replace("{r}", editEdges.right.toFixed(1))}
+      {/* What the chosen look does; an alert only when it is actually poor here */}
+      <div data-tour="framing-warnings" className="mb-3 space-y-2">
+        {showAlert && warning ? (
+          <div
+            role="status"
+            data-alert={look}
+            className="flex items-start gap-3 rounded-lg border border-warn/50 bg-warn/10 px-3 py-2 text-xs text-ink"
+          >
+            <span aria-hidden className="mt-px text-base leading-none text-warn">
+              ⚠
             </span>
+            <div className="flex-1 space-y-1">
+              <div className="font-medium text-warn">{warnText(warning)}</div>
+              <div className="text-muted">{s.note[look as "flat" | "curved"]}</div>
+              <div>
+                <span className="font-medium">{s.improveLabel}</span> {s.improve[look as "flat" | "curved"]}
+              </div>
+            </div>
             <button
-              className="btn btn-sm ml-auto"
+              className="btn btn-sm shrink-0"
               disabled={busy}
-              onClick={() => saveManual()}
+              onClick={() =>
+                apply({
+                  projection: "panini",
+                  framing: mode === "no_empty" ? "fit_pitch" : mode,
+                  manual_frame: mode === "manual" ? optFor("panini")?.frame : undefined,
+                })
+              }
             >
-              {s.saveManual}
+              {s.switchPanini}
+            </button>
+            <button
+              className="shrink-0 rounded px-1 text-base leading-none text-muted hover:text-ink"
+              title={s.closeAlert}
+              aria-label={s.closeAlert}
+              onClick={() => apply({ dismiss_alert: warning.severity })}
+            >
+              ×
             </button>
           </div>
-        </div>
-      )}
+        ) : (
+          <p className="text-xs text-muted" data-note={look}>
+            {note}{" "}
+            <span className="opacity-80">
+              {mode === "fit_pitch" ? s.fitHelp : mode === "no_empty" ? s.noEmptyHelp : s.manualHelp}
+            </span>
+          </p>
+        )}
+        {manualFlatG > 3 && (
+          <div className="rounded-lg border border-danger/50 bg-danger/10 px-3 py-2 text-xs text-danger">
+            {s.manualFlatStretch.replace("{g}", manualFlatG.toFixed(1))}
+          </div>
+        )}
+        {cornerText.map((c) => (
+          <div key={c} className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+            {c}
+          </div>
+        ))}
+        {geo && look !== "flat" && geo.outline_outside > 0.02 && (
+          <div className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
+            {s.outsideFrame.replace("{p}", (geo.outline_outside * 100).toFixed(0))}
+          </div>
+        )}
+      </div>
+
+      {/* The three looks */}
+      <div className="mb-4" data-tour="framing-compare" data-tour-ready={opts !== null ? "true" : "false"}>
+        <div className="mb-1 text-xs font-medium text-muted">{s.compare}</div>
+        {opts === null ? (
+          <Spinner />
+        ) : opts.length ? (
+          <div className="grid grid-cols-3 gap-3">
+            {opts.map((o) => (
+              <OptionCard
+                key={o.frame.projection}
+                matchId={matchId}
+                opt={o}
+                stamp={venue.updated}
+                selected={look === o.frame.projection}
+                onPick={() =>
+                  apply(
+                    o.frame.projection === "flat"
+                      ? { projection: "flat", framing: "no_empty" }
+                      : { projection: o.frame.projection, framing: "fit_pitch" },
+                  )
+                }
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="text-xs text-muted">{s.needOutline}</div>
+        )}
+      </div>
 
       {/* Fill style */}
-      <div
-        className="mb-3 flex flex-wrap items-center gap-2 text-sm"
-        title={s.fillTip}
-        data-tour="framing-fill"
-      >
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" title={s.fillTip} data-tour="framing-fill">
         <span className="label mb-0">{s.fill}</span>
         {(["smart", "blur", "solid", "crop"] as FillStyle[]).map((k) => (
           <button
@@ -649,35 +723,11 @@ export default function FramingPanel({
           <input
             type="color"
             className="h-7 w-10 cursor-pointer rounded border border-line bg-transparent"
-            defaultValue={toHex(
-              venue.fill_color ?? [16 / 255, 15 / 255, 8 / 255],
-            )}
+            defaultValue={toHex(venue.fill_color ?? [16 / 255, 15 / 255, 8 / 255])}
             onBlur={(e) => apply({ fill_color: fromHex(e.target.value) })}
           />
         )}
-        <span className="text-xs text-muted">
-          {s.fillHelp[venue.fill_style ?? "smart"]}
-        </span>
-      </div>
-
-      {/* Warnings */}
-      <div data-tour="framing-warnings">
-        {cornerText.map((c) => (
-          <div
-            key={c}
-            className="mb-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn"
-          >
-            {c}
-          </div>
-        ))}
-        {geo && geo.outline_outside > 0.02 && (
-          <div className="mb-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn">
-            {s.outsideFrame.replace(
-              "{p}",
-              (geo.outline_outside * 100).toFixed(0),
-            )}
-          </div>
-        )}
+        <span className="text-xs text-muted">{s.fillHelp[venue.fill_style ?? "smart"]}</span>
       </div>
 
       <StitchedPreview
@@ -687,8 +737,175 @@ export default function FramingPanel({
         outline
         hideViewToggle
         pose={previewPose}
+        aspect={look === "flat" ? flatAspect : ASPECT}
+        updating={busy}
       />
       {error && <ErrorBox message={error} onClose={() => setError(null)} />}
+
+      {/* Adjustments for the chosen look */}
+      <div className="mt-3 rounded-xl border border-line p-3" data-adjust={look}>
+        <div className="mb-2 flex flex-wrap items-center gap-3 text-sm">
+          <span className="font-medium">{s.adjustTitle.replace("{p}", PROJ_LABEL(look))}</span>
+          {!isManual && <span className="text-xs text-muted">{s.adjustSwitchesManual}</span>}
+          {look !== "flat" && !isManual && (
+            <button className="btn btn-sm ml-auto" disabled={busy} title={s.edgesByHandTip} onClick={goManual}>
+              {s.edgesByHand}
+            </button>
+          )}
+        </div>
+        {look === "flat" && flatNow && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-4">
+              <AdjustSlider
+                label={s.pan}
+                value={(centre - flatNow[0]) * DEG}
+                min={-40}
+                max={40}
+                step={0.5}
+                fmt={(v) => `${v.toFixed(1)}°`}
+                onChange={(v) => setFlat([centre - v / DEG, flatNow[1], flatNow[2]])}
+              />
+              <AdjustSlider
+                label={s.tilt}
+                value={flatNow[1] * DEG}
+                min={-30}
+                max={15}
+                step={0.25}
+                fmt={(v) => `${v.toFixed(1)}°`}
+                onChange={(v) => setFlat([flatNow[0], v / DEG, flatNow[2]])}
+              />
+              <AdjustSlider
+                label={s.zoom}
+                value={hfovOf(flatNow[2], flatAspect)}
+                min={40}
+                max={150}
+                step={1}
+                fmt={(v) => `${v.toFixed(0)}°`}
+                onChange={(v) => setFlat([flatNow[0], flatNow[1], vfovOf(v, flatAspect)])}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-sm" title={s.aspectTip}>
+              <span className="label mb-0">{s.aspect}</span>
+              {(
+                [
+                  [0, s.aspects.export],
+                  [21 / 9, s.aspects.a21],
+                  [16 / 9, s.aspects.a16],
+                ] as [number, string][]
+              ).map(([a, label]) => {
+                const cur = venue.flat_aspect ?? 0;
+                const on = a === 0 ? cur === 0 : Math.abs(cur - a) < 0.01;
+                return (
+                  <button
+                    key={label}
+                    disabled={busy}
+                    className={`btn btn-sm ${on ? "btn-primary" : ""}`}
+                    onClick={() => apply({ flat_aspect: a })}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {look !== "flat" && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-4">
+              {look === "panini" ? (
+                <div title={s.paniniTip}>
+                  <AdjustSlider
+                    label={s.strength}
+                    value={panini}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    onChange={(v) => {
+                      if (isManual && editEdges && edit) {
+                        const f = fromEdges("panini", v, edit.yaw, editEdges.left, editEdges.right, editEdges.mid, ASPECT);
+                        later({ panini: v, manual_frame: f });
+                      } else later({ panini: v });
+                      onChange({ ...venue, panini: v });
+                    }}
+                  />
+                </div>
+              ) : (
+                <div title={s.curvatureTip}>
+                  <AdjustSlider
+                    label={s.curvature}
+                    value={1 - curve / 0.6}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    fmt={(v) => `${(v * 100).toFixed(0)} %`}
+                    onChange={(v) => {
+                      const k = Math.round((1 - v) * 0.6 * 1000) / 1000;
+                      if (isManual && editEdges && edit) {
+                        const f = fromEdges("curved", k, edit.yaw, editEdges.left, editEdges.right, editEdges.mid, ASPECT);
+                        later({ curve: k, manual_frame: f });
+                      } else later({ curve: k });
+                      onChange({ ...venue, curve: k });
+                    }}
+                  />
+                </div>
+              )}
+              {editEdges && (
+                <>
+                  <AdjustSlider
+                    label={s.tilt}
+                    value={editEdges.mid}
+                    min={-45}
+                    max={20}
+                    step={0.5}
+                    fmt={(v) => `${v.toFixed(1)}°`}
+                    onChange={(v) => setEdges({ ...editEdges, mid: v })}
+                  />
+                  <AdjustSlider
+                    label={s.zoomWidth}
+                    value={editEdges.right - editEdges.left}
+                    min={40}
+                    max={200}
+                    step={1}
+                    fmt={(v) => `${v.toFixed(0)}°`}
+                    onChange={(v) => {
+                      const c = (editEdges.left + editEdges.right) / 2;
+                      setEdges({ ...editEdges, left: c - v / 2, right: c + v / 2 });
+                    }}
+                  />
+                </>
+              )}
+            </div>
+            {isManual && edit && geo && editEdges && (
+              <>
+                <Overview
+                  matchId={matchId}
+                  geo={geo}
+                  frame={edit}
+                  onEdges={(e) => setEdges(e, false)}
+                  onCommit={() => saveManual(edit)}
+                />
+                <div className="grid grid-cols-3 items-end gap-4 text-xs text-muted">
+                  <AdjustSlider
+                    label={s.pan}
+                    value={(editEdges.left + editEdges.right) / 2}
+                    min={-60}
+                    max={60}
+                    step={0.5}
+                    fmt={(v) => `${v.toFixed(1)}°`}
+                    onChange={(v) => {
+                      const c = (editEdges.left + editEdges.right) / 2;
+                      setEdges({ ...editEdges, left: editEdges.left + v - c, right: editEdges.right + v - c });
+                    }}
+                  />
+                  <span className="col-span-2">
+                    {s.edgesNow.replace("{l}", editEdges.left.toFixed(1)).replace("{r}", editEdges.right.toFixed(1))}
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Advanced per-camera adjustments */}
       <div className="mt-3 rounded-xl border border-line">
@@ -803,9 +1020,7 @@ export default function FramingPanel({
           <button
             className="btn btn-sm"
             disabled={busy || isManual}
-            onClick={() =>
-              saveManual(edit ?? baseFrame ?? opts?.[0]?.frame ?? null)
-            }
+            onClick={goManual}
           >
             {s.no}
           </button>

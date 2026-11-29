@@ -3,6 +3,20 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
+## 0.3.2
+
+- **Mac app fixed: Mac users must download it again once.** Versions 0.1.0 - 0.3.1 closed straight away on every
+  Mac and can't update themselves - download 0.3.2 by hand and drag it over the old app.
+- **Projection choices fixed: Flat (cropped), Curved and Panini, each with tips.** They now work in every framing
+  mode, the preview updates straight away, and a short alert appears only when the chosen look cuts off or bends
+  the pitch noticeably.
+- **The guided tour now waits for the preview.**
+- **Simpler download links**: the same three links always give the newest version.
+
+Technical notes: the Mac start-up crash was the hardened runtime on an ad-hoc signed app (library validation
+refused the bundled FFmpeg libraries); the app is now signed inside-out without it, and every build is launched
+on macOS (Apple chip and Intel) and Windows before it can be published. Panini is unchanged from 0.3.1.
+
 ## 0.3.1
 
 - **New: a guided tour for first-time users.** It highlights one part of the screen at a time and explains it in a

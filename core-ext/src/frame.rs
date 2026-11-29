@@ -46,10 +46,20 @@ impl Projection {
 }
 
 /// Project a direction (radians) to projection coordinates.
+/// `d` is the Panini strength for Panini and the straightening `k` for Curved
+/// (k = 0: plain cylinder x = lon, y = tan(lat); k -> 1: towards Flat;
+/// x = tan(k lon) / k, y = tan(lat) / cos(k lon)).
 pub fn project(p: Projection, d: f32, lon: f32, lat: f32) -> Option<(f32, f32)> {
     let t = lat.tan();
     match p {
-        Projection::Curved => Some((lon, t)),
+        Projection::Curved if d < 1e-4 => Some((lon, t)),
+        Projection::Curved => {
+            let a = d * lon;
+            if a.abs() >= 1.5 {
+                return None;
+            }
+            Some((a.tan() / d, t / a.cos()))
+        }
         _ => {
             let d = if p == Projection::Flat { 0.0 } else { d };
             let den = d + lon.cos();
@@ -65,7 +75,11 @@ pub fn project(p: Projection, d: f32, lon: f32, lat: f32) -> Option<(f32, f32)> 
 /// Inverse of [`project`] (longitude, latitude in radians).
 pub fn unproject(p: Projection, d: f32, x: f32, y: f32) -> (f32, f32) {
     match p {
-        Projection::Curved => (x, y.atan()),
+        Projection::Curved if d < 1e-4 => (x, y.atan()),
+        Projection::Curved => {
+            let lon = (d * x).atan() / d;
+            (lon, (y * (d * lon).cos()).atan())
+        }
         _ => {
             let d = if p == Projection::Flat { 0.0 } else { d };
             // x(lon) is monotonic on (-lon_max, lon_max): bisection.
@@ -144,9 +158,27 @@ pub struct Frame {
     pub yaw: f32,
     /// Visible window [x_left, x_right, y_bottom, y_top].
     pub window: [f32; 4],
+    /// Curved only: straightening k (0 = full cylinder, up to 0.6).
+    #[serde(default)]
+    pub curve: f32,
 }
 
 impl Frame {
+    /// Build a frame; `param` is the Panini strength or the Curved k.
+    pub fn new(projection: Projection, param: f32, yaw: f32, window: [f32; 4]) -> Frame {
+        let (panini, curve) = match projection {
+            Projection::Curved => (1.0, param),
+            Projection::Panini => (param, 0.0),
+            Projection::Flat => (1.0, 0.0),
+        };
+        Frame { projection, panini, yaw, window, curve }
+    }
+
+    /// The projection parameter for [`project`] (Panini strength / Curved k).
+    pub fn param(&self) -> f32 {
+        if self.projection == Projection::Curved { self.curve } else { self.panini }
+    }
+
     /// Equivalent vertical FOV (degrees) at the centre column.
     pub fn vfov_deg(&self) -> f32 {
         (self.window[3].atan() - self.window[2].atan()).to_degrees()
@@ -156,8 +188,8 @@ impl Frame {
     /// right are longitudes (left negative), bottom / top latitudes at the
     /// centre column.
     pub fn edges_deg(&self) -> [f32; 4] {
-        let (l, _) = unproject(self.projection, self.panini, self.window[0], 0.0);
-        let (r, _) = unproject(self.projection, self.panini, self.window[1], 0.0);
+        let (l, _) = unproject(self.projection, self.param(), self.window[0], 0.0);
+        let (r, _) = unproject(self.projection, self.param(), self.window[1], 0.0);
         [l.to_degrees(), r.to_degrees(), self.window[2].atan().to_degrees(), self.window[3].atan().to_degrees()]
     }
 
@@ -173,7 +205,7 @@ impl Frame {
         }
         let h = (xr - xl) / aspect;
         let ym = mid_lat.to_radians().tan();
-        Some(Frame { projection, panini, yaw, window: [xl, xr, ym - h / 2.0, ym + h / 2.0] })
+        Some(Frame::new(projection, panini, yaw, [xl, xr, ym - h / 2.0, ym + h / 2.0]))
     }
 
     /// Size growth of objects at the frame's left / right edge compared with
@@ -183,7 +215,7 @@ impl Frame {
         let lon = l.abs().max(r.abs()).to_radians();
         let dx = |a: f32| {
             let e = 1e-3;
-            match (project(self.projection, self.panini, a + e, 0.0), project(self.projection, self.panini, a - e, 0.0)) {
+            match (project(self.projection, self.param(), a + e, 0.0), project(self.projection, self.param(), a - e, 0.0)) {
                 (Some(p), Some(q)) => (p.0 - q.0) / (2.0 * e),
                 _ => 50.0,
             }
@@ -225,7 +257,7 @@ pub fn fit_frame(cal: &MatchCalibration, roi: &FieldRoi, projection: Projection,
         y1 += extra * 0.65;
         y0 -= extra * 0.35;
     }
-    Ok(Frame { projection, panini, yaw, window: [x0, x1, y0, y1] })
+    Ok(Frame::new(projection, panini, yaw, [x0, x1, y0, y1]))
 }
 
 /// Outline of each camera as (longitude, latitude) degrees relative to the
@@ -271,23 +303,125 @@ pub fn corner_warnings(roi: &FieldRoi) -> Vec<String> {
 
 /// Fraction of outline points (projected) that fall outside a frame.
 pub fn outline_outside(cal: &MatchCalibration, roi: &FieldRoi, f: &Frame) -> f32 {
-    let dirs = outline_directions(cal, roi);
+    outside_where(cal, roi, |y, p| match project(f.projection, f.param(), lon_of(y, f.yaw), p) {
+        Some((x, yy)) => x < f.window[0] || x > f.window[1] || yy < f.window[2] || yy > f.window[3],
+        None => true,
+    })
+}
+
+/// Share of outline points outside a classic (symmetric, tilted) flat view.
+pub fn outline_outside_flat(cal: &MatchCalibration, roi: &FieldRoi, yaw: f32, pitch: f32, vfov_deg: f32, aspect: f32) -> f32 {
+    let tv = (vfov_deg.to_radians() / 2.0).tan();
+    let th = aspect * tv;
+    outside_where(cal, roi, |y, p| {
+        let lon = lon_of(y, yaw);
+        let (x, yy, z) = (p.cos() * lon.sin(), p.sin(), p.cos() * lon.cos());
+        // Rotate the camera up by `pitch`.
+        let (y2, z2) = (yy * pitch.cos() - z * pitch.sin(), yy * pitch.sin() + z * pitch.cos());
+        z2 <= 1e-3 || (x / z2).abs() > th || (y2 / z2).abs() > tv
+    })
+}
+
+/// Directions of a grid of points *inside* the outline of each camera (area
+/// samples; the overlap counts twice, which is fine for a share).
+pub fn outline_area_directions(cal: &MatchCalibration, roi: &FieldRoi) -> Vec<(f32, f32)> {
+    let aspect = cal.left.width as f32 / cal.left.height.max(1) as f32;
+    let scene = SceneGeometry::from_layout_with_aspect(&cal.layout, aspect);
+    let inside = |poly: &[[f64; 2]], x: f64, y: f64| {
+        let mut c = false;
+        let n = poly.len();
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi, xj, yj) = (poly[i][0], poly[i][1], poly[j][0], poly[j][1]);
+            if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+                c = !c;
+            }
+            j = i;
+        }
+        c
+    };
+    let mut out = Vec::new();
+    for (cam, poly) in [(CameraId::Left, &roi.left), (CameraId::Right, &roi.right)] {
+        if poly.len() < 3 {
+            continue;
+        }
+        for gy in 0..27 {
+            for gx in 0..48 {
+                let (x, y) = ((gx as f64 + 0.5) / 48.0, (gy as f64 + 0.5) / 27.0);
+                if inside(poly, x, y)
+                    && let Some(p) = camera_to_panorama(cam, x as f32, y as f32, cal, &scene)
+                {
+                    out.push((p.yaw, p.pitch));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn outside_where(cal: &MatchCalibration, roi: &FieldRoi, out: impl Fn(f32, f32) -> bool) -> f32 {
+    // Share of the pitch *area* (grid inside the outline) that is outside.
+    let dirs = outline_area_directions(cal, roi);
     if dirs.is_empty() {
         return 0.0;
     }
-    let out = dirs
-        .iter()
-        .filter(|&&(y, p)| match project(f.projection, f.panini, lon_of(y, f.yaw), p) {
-            Some((x, yy)) => x < f.window[0] || x > f.window[1] || yy < f.window[2] || yy > f.window[3],
-            None => true,
-        })
-        .count();
-    out as f32 / dirs.len() as f32
+    dirs.iter().filter(|&&(y, p)| out(y, p)).count() as f32 / dirs.len() as f32
+}
+
+/// How much a straight far touchline bends in a frame: sag of the line's
+/// middle against the straight line between its ends, as a share of the
+/// frame height. The ends are the left- and right-most points of the far
+/// (upper) half of the outline; their mid direction stands in for the middle
+/// of the touchline.
+pub fn line_bend(cal: &MatchCalibration, roi: &FieldRoi, f: &Frame) -> f32 {
+    let dirs = outline_directions(cal, roi);
+    if dirs.len() < 6 {
+        return 0.0;
+    }
+    let mut lats: Vec<f32> = dirs.iter().map(|d| d.1).collect();
+    lats.sort_by(|a, b| a.total_cmp(b));
+    let med = lats[lats.len() / 2];
+    let far: Vec<(f32, f32)> = dirs.iter().copied().filter(|d| d.1 >= med).collect();
+    let lo = far.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)); // most left (yaw positive left)
+    let hi = far.iter().copied().min_by(|a, b| a.0.total_cmp(&b.0));
+    let (Some(a), Some(b)) = (lo, hi) else { return 0.0 };
+    let vec = |(y, p): (f32, f32)| {
+        let lon = lon_of(y, f.yaw);
+        [p.cos() * lon.sin(), p.sin(), p.cos() * lon.cos()]
+    };
+    let (va, vb) = (vec(a), vec(b));
+    let m = [va[0] + vb[0], va[1] + vb[1], va[2] + vb[2]];
+    let h = (m[0] * m[0] + m[2] * m[2]).sqrt();
+    let (mlon, mlat) = (m[0].atan2(m[2]), m[1].atan2(h));
+    let pr = |lon: f32, lat: f32| project(f.projection, f.param(), lon, lat);
+    match (pr(lon_of(a.0, f.yaw), a.1), pr(lon_of(b.0, f.yaw), b.1), pr(mlon, mlat)) {
+        (Some(pa), Some(pb), Some(pm)) => {
+            let t = ((pm.0 - pa.0) / (pb.0 - pa.0)).clamp(0.0, 1.0);
+            let ylin = pa.1 + t * (pb.1 - pa.1);
+            (pm.1 - ylin).abs() / (f.window[3] - f.window[2]).abs().max(1e-6)
+        }
+        _ => 0.0,
+    }
 }
 
 /// One projection option for the comparison strip.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectionOption {
+    /// The view to render (Flat cropped has no frame: classic symmetric view).
+    #[serde(default)]
+    pub view: Option<crate::view::FullPitchView>,
+    /// Share of the pitch outline outside the picture.
+    #[serde(default)]
+    pub outside: f32,
+    /// Far-touchline bend (share of the picture height).
+    #[serde(default)]
+    pub bend: f32,
+    /// Lowest score of the three (shown as "Recommended").
+    #[serde(default)]
+    pub recommended: bool,
+    /// Why this choice is poor for this footage, if it is.
+    #[serde(default)]
+    pub warning: Option<ProjectionWarning>,
     /// The fitted frame.
     pub frame: Frame,
     /// Object size growth at the frame edges (1 = none).
@@ -299,9 +433,66 @@ pub struct ProjectionOption {
 }
 
 /// Score: stretching (log of edge growth), unfilled area, and a penalty for
-/// curved lines in the cylindrical projection.
+/// curved lines in the cylindrical projection. (Unchanged since v0.3.0: Auto's
+/// choice between Panini and Curved must stay the same.)
 pub fn score(edge_growth: f32, empty: f32, projection: Projection) -> f32 {
     edge_growth.max(1.0).ln() + 3.0 * empty + if projection == Projection::Curved { 0.6 } else { 0.0 }
+}
+
+/// Score used to compare all three looks for "Recommended": the v0.3 score
+/// plus 4 x the share of the pitch that is cut off (Flat cropped).
+pub fn score_all(edge_growth: f32, empty: f32, outside: f32, projection: Projection) -> f32 {
+    score(edge_growth, empty, projection) + 4.0 * outside
+}
+
+/// A projection that is a poor choice for this footage.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectionWarning {
+    /// "cut" | "stretch" | "fill" | "bend" | "worse".
+    pub kind: String,
+    /// The measured value behind it (share 0-1, or growth factor for "stretch").
+    pub value: f32,
+    /// How far past the threshold (1 = at the threshold); grows when worse.
+    pub severity: f32,
+}
+
+/// Thresholds for the Flat / Curved alerts (see PROGRESS.md v0.3.2).
+pub const WARN_FLAT_CUT: f32 = 0.10;
+/// See [`WARN_FLAT_CUT`].
+pub const WARN_FLAT_STRETCH: f32 = 3.0;
+/// See [`WARN_FLAT_CUT`].
+pub const WARN_FLAT_FILL: f32 = 0.15;
+/// Far touchline sag as a share of the picture height.
+pub const WARN_CURVED_BEND: f32 = 0.04;
+/// Curved score worse than Panini's by more than this.
+pub const WARN_CURVED_WORSE: f32 = 0.5;
+
+/// The alert for Flat (cropped) / Curved, or None when the choice is fine.
+pub fn warning_for(p: Projection, growth: f32, empty: f32, outside: f32, bend: f32, score_gap_to_panini: f32) -> Option<ProjectionWarning> {
+    let mut c: Vec<ProjectionWarning> = Vec::new();
+    match p {
+        Projection::Flat => {
+            if outside > WARN_FLAT_CUT {
+                c.push(ProjectionWarning { kind: "cut".into(), value: outside, severity: outside / WARN_FLAT_CUT });
+            }
+            if growth > WARN_FLAT_STRETCH {
+                c.push(ProjectionWarning { kind: "stretch".into(), value: growth, severity: growth / WARN_FLAT_STRETCH });
+            }
+            if empty > WARN_FLAT_FILL {
+                c.push(ProjectionWarning { kind: "fill".into(), value: empty, severity: empty / WARN_FLAT_FILL });
+            }
+        }
+        Projection::Curved => {
+            if bend > WARN_CURVED_BEND {
+                c.push(ProjectionWarning { kind: "bend".into(), value: bend, severity: bend / WARN_CURVED_BEND });
+            }
+            if score_gap_to_panini > WARN_CURVED_WORSE {
+                c.push(ProjectionWarning { kind: "worse".into(), value: score_gap_to_panini, severity: score_gap_to_panini / WARN_CURVED_WORSE });
+            }
+        }
+        Projection::Panini => {}
+    }
+    c.into_iter().max_by(|a, b| a.severity.total_cmp(&b.severity))
 }
 
 /// How areas no camera saw are filled.
@@ -426,7 +617,7 @@ mod tests {
     fn flat_is_rectilinear_and_panini_stretches_less() {
         let (x, y) = project(Projection::Flat, 1.0, 0.5, 0.3).unwrap();
         assert!((x - 0.5f32.tan()).abs() < 1e-5 && (y - 0.3f32.tan() / 0.5f32.cos()).abs() < 1e-5);
-        let mk = |p| Frame::from_edges(p, 1.0, 0.0, -75.0, 60.0, -10.0, 32.0 / 9.0).unwrap();
+        let mk = |p| Frame::from_edges(p, if p == Projection::Curved { 0.0 } else { 1.0 }, 0.0, -75.0, 60.0, -10.0, 32.0 / 9.0).unwrap();
         let (flat, pan, cyl) = (mk(Projection::Flat), mk(Projection::Panini), mk(Projection::Curved));
         assert!(flat.edge_growth() > 10.0, "{}", flat.edge_growth());
         assert!(pan.edge_growth() < 2.0, "{}", pan.edge_growth());
@@ -434,6 +625,13 @@ mod tests {
         // Edges round-trip.
         let e = pan.edges_deg();
         assert!((e[0] + 75.0).abs() < 0.1 && (e[1] - 60.0).abs() < 0.1, "{e:?}");
+        // Straightened curved (k = 0.4) sits between the cylinder and flat, and round-trips.
+        let c4 = Frame::from_edges(Projection::Curved, 0.4, 0.0, -75.0, 60.0, -10.0, 32.0 / 9.0).unwrap();
+        assert!(c4.edge_growth() > 1.05 && c4.edge_growth() < flat.edge_growth(), "{}", c4.edge_growth());
+        let e = c4.edges_deg();
+        assert!((e[0] + 75.0).abs() < 0.1 && (e[1] - 60.0).abs() < 0.1, "{e:?}");
+        let (lo, la) = unproject(Projection::Curved, 0.4, project(Projection::Curved, 0.4, 0.9, 0.2).unwrap().0, project(Projection::Curved, 0.4, 0.9, 0.2).unwrap().1);
+        assert!((lo - 0.9).abs() < 1e-4 && (la - 0.2).abs() < 1e-4);
     }
 
     #[test]

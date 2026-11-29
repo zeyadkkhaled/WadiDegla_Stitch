@@ -88,9 +88,16 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
     }
 
     // 4. Graphics adapter (wgpu: Metal / DX12 / Vulkan).
-    match crate::reco_core::gpu::GpuContext::new_blocking() {
+    // In a thread with a time limit: on a virtual machine without a GPU the
+    // driver can hang instead of failing.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::reco_core::gpu::GpuContext::new_blocking().map(|g| g.gpu_name().to_string()).map_err(|e| e.to_string()));
+    });
+    let gpu = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap_or_else(|_| Err("no answer within 30 s".to_string()));
+    match gpu {
         Ok(g) => {
-            let _ = writeln!(r, "gpu: {}", g.gpu_name());
+            let _ = writeln!(r, "gpu: {g}");
         }
         Err(e) => {
             let _ = writeln!(r, "gpu: {} ({e})", if require_gpu { "FAILED" } else { "not available here" });

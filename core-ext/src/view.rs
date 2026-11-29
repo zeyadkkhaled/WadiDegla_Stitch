@@ -311,12 +311,12 @@ pub fn apply_view(p: &mut reco_core::render::pipeline::StitchPipeline, v: &FullP
     p.set_fill_style(v.fill_style, v.fill_color);
     match &v.frame {
         Some(f) => {
-            p.set_projection(f.projection.engine_kind(), f.panini);
+            p.set_projection(f.projection.engine_kind(), f.param());
             p.set_window(Some(f.window));
             p.set_fov(WINDOW_CLAMP_FOV);
         }
         None => {
-            p.set_projection(if v.cylindrical { 1 } else { 0 }, 1.0);
+            p.set_projection(if v.cylindrical { 1 } else { 0 }, 0.0);
             p.set_window(None);
             p.set_fov(v.fov);
         }
@@ -343,20 +343,82 @@ pub fn view_from_frame(f: crate::frame::Frame, aspect: f32, framing: Framing) ->
     }
 }
 
-/// Fit-pitch frames for all three projections, scored (best first).
-pub fn projection_options(cal: &MatchCalibration, in_w: u32, in_h: u32, aspect: f32, roi: &FieldRoi, panini: f32) -> Result<Vec<crate::frame::ProjectionOption>> {
+/// Whole-pitch fits Auto chooses from (Panini, Curved), best first, scored
+/// exactly as in v0.3.0/v0.3.1.
+pub fn fit_options(cal: &MatchCalibration, in_w: u32, in_h: u32, aspect: f32, roi: &FieldRoi, panini: f32, curve: f32, margin: f32) -> Result<Vec<crate::frame::ProjectionOption>> {
     use crate::frame::{Projection, ProjectionOption, fit_frame, score};
     let mut out = Vec::new();
-    for p in [Projection::Panini, Projection::Curved, Projection::Flat] {
-        let Ok(fr) = fit_frame(cal, roi, p, panini, aspect, 0.025) else { continue };
+    for (p, param) in [(Projection::Panini, panini), (Projection::Curved, curve)] {
+        let Ok(fr) = fit_frame(cal, roi, p, param, aspect, margin) else { continue };
         let v = view_from_frame(fr, aspect, Framing::FitPitch);
         let empty = empty_fraction(cal, in_w, in_h, &v)?;
         let g = fr.edge_growth();
-        out.push(ProjectionOption { frame: fr, edge_growth: g, empty, score: score(g, empty, p) });
+        out.push(ProjectionOption {
+            view: Some(v),
+            outside: 0.0,
+            bend: crate::frame::line_bend(cal, roi, &fr),
+            recommended: false,
+            warning: None,
+            frame: fr,
+            edge_growth: g,
+            empty,
+            score: score(g, empty, p),
+        });
     }
     out.sort_by(|a, b| a.score.total_cmp(&b.score));
     if out.is_empty() {
         return Err(anyhow!("the outline could not be fitted"));
+    }
+    Ok(out)
+}
+
+/// The classic v0.1/v0.2 flat view: symmetric, cropped so nothing is empty.
+pub fn flat_cropped(cal: &MatchCalibration, in_w: u32, in_h: u32, aspect: f32) -> Result<FullPitchView> {
+    let mut v = solve_full_pitch(cal, in_w, in_h, &SolveOptions { aspect, cylindrical: false, ..Default::default() })?;
+    v.framing = Framing::NoEmpty;
+    Ok(v)
+}
+
+/// The three looks for the comparison strip: Panini and Curved fitted to the
+/// whole pitch, Flat cropped (no empty areas). With numbers, the
+/// "Recommended" flag (lowest overall score) and an alert for a poor
+/// Flat / Curved choice. Order: Panini, Curved, Flat.
+pub fn projection_options(cal: &MatchCalibration, in_w: u32, in_h: u32, aspect: f32, roi: &FieldRoi, panini: f32, curve: f32, margin: f32, flat_aspect: Option<f32>) -> Result<Vec<crate::frame::ProjectionOption>> {
+    use crate::frame::{Frame, Projection, ProjectionOption, score_all, warning_for};
+    let fits = fit_options(cal, in_w, in_h, aspect, roi, panini, curve, margin)?;
+    let get = |p: Projection| fits.iter().find(|o| o.frame.projection == p).cloned();
+    let mut out: Vec<ProjectionOption> = Vec::new();
+    if let Some(o) = get(Projection::Panini) {
+        out.push(o);
+    }
+    if let Some(o) = get(Projection::Curved) {
+        out.push(o);
+    }
+    if let Ok(v) = flat_cropped(cal, in_w, in_h, flat_aspect.unwrap_or(aspect)) {
+        let half_h = (v.aspect * (v.fov.to_radians() / 2.0).tan()).atan();
+        let g = 1.0 / half_h.cos().powi(2);
+        let empty = empty_fraction(cal, in_w, in_h, &v)?;
+        let outside = crate::frame::outline_outside_flat(cal, roi, v.yaw, v.pitch, v.fov, v.aspect);
+        out.push(ProjectionOption {
+            frame: Frame::new(Projection::Flat, 0.0, v.yaw, [0.0; 4]),
+            view: Some(v),
+            edge_growth: g,
+            empty,
+            outside,
+            bend: 0.0,
+            score: crate::frame::score(g, empty, Projection::Flat),
+            recommended: false,
+            warning: None,
+        });
+    }
+    let all: Vec<f32> = out.iter().map(|o| score_all(o.edge_growth, o.empty, o.outside, o.frame.projection)).collect();
+    if let Some((best, _)) = all.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)) {
+        out[best].recommended = true;
+    }
+    let panini_score = out.iter().find(|o| o.frame.projection == Projection::Panini).map(|o| o.score);
+    for o in &mut out {
+        let gap = panini_score.map(|p| o.score - p).unwrap_or(0.0);
+        o.warning = warning_for(o.frame.projection, o.edge_growth, o.empty, o.outside, o.bend, gap);
     }
     Ok(out)
 }
@@ -407,7 +469,31 @@ impl Default for SolveOptions {
 ///
 /// `in_w`/`in_h` is the input video size. The calibration's rig tilt/roll
 /// are honoured (they are applied identically at encode time).
+/// Solved views by (calibration, input size, options): the search renders
+/// many test frames, and switching projections back and forth asks for the
+/// same views again (the preview must follow within about a second).
+static SOLVE_CACHE: std::sync::Mutex<Vec<(u64, FullPitchView)>> = std::sync::Mutex::new(Vec::new());
+
 pub fn solve_full_pitch(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &SolveOptions) -> Result<FullPitchView> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(cal).unwrap_or_default().hash(&mut h);
+    (in_w, in_h, format!("{opts:?}")).hash(&mut h);
+    let key = h.finish();
+    if let Some(v) = SOLVE_CACHE.lock().ok().and_then(|c| c.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
+        return Ok(v);
+    }
+    let v = solve_full_pitch_uncached(cal, in_w, in_h, opts)?;
+    if let Ok(mut c) = SOLVE_CACHE.lock() {
+        if c.len() >= 32 {
+            c.remove(0);
+        }
+        c.push((key, v.clone()));
+    }
+    Ok(v)
+}
+
+fn solve_full_pitch_uncached(cal: &MatchCalibration, in_w: u32, in_h: u32, opts: &SolveOptions) -> Result<FullPitchView> {
     let aw = opts.analysis_width.max(64);
     let ah = ((aw as f32 / opts.aspect).round() as u32).max(16) & !1;
     let mut r = Renderer::new(cal, aw, ah, in_w, in_h)?;

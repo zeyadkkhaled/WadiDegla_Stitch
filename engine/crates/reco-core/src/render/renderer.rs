@@ -897,6 +897,9 @@ impl Renderer {
     pub fn set_cylindrical(&mut self, on: bool) {
         self.cylindrical = on;
         self.projection = if on { 1 } else { 0 };
+        if on {
+            self.panini_d = 0.0; // plain cylinder
+        }
     }
 
     /// PANORAMA PATCH: projection kind (0 flat, 1 cylindrical, 2 Panini)
@@ -904,7 +907,8 @@ impl Renderer {
     pub fn set_projection(&mut self, kind: u8, d: f32) {
         self.projection = kind.min(2);
         self.cylindrical = kind == 1;
-        self.panini_d = d.clamp(0.0, 2.0);
+        // Panini strength, or the curved mode's straightening k.
+        self.panini_d = if kind == 1 { d.clamp(0.0, 0.6) } else { d.clamp(0.0, 2.0) };
     }
 
     /// PANORAMA PATCH: off-centre visible window `[x_left, x_right,
@@ -1010,7 +1014,8 @@ impl Renderer {
         // window keeps the upstream matrix path.
         let (cyl, win) = match (self.projection, self.window) {
             (0, None) => ([0.0; 4], [0.0; 4]),
-            (1, w) => ([1.0, 0.0, 0.0, 0.0], w.unwrap_or([-aspect * tan_half_v, aspect * tan_half_v, -tan_half_v, tan_half_v])),
+            // PANORAMA PATCH: cyl.y = straightening k for the curved mode (0 = plain cylinder).
+            (1, w) => ([1.0, self.panini_d.min(0.6), 0.0, 0.0], w.unwrap_or([-aspect * tan_half_v, aspect * tan_half_v, -tan_half_v, tan_half_v])),
             (k, w) => {
                 let d = if k == 0 { 0.0 } else { self.panini_d };
                 ([2.0, d, 0.0, 0.0], w.unwrap_or([-aspect * tan_half_v, aspect * tan_half_v, -tan_half_v, tan_half_v]))

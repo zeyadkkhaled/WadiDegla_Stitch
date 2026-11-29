@@ -44,9 +44,24 @@ export function ProgressBar({ value, className = "" }: { value: number; classNam
   );
 }
 
-export function Section({ title, children, right, icon, tour }: { title: string; children: ReactNode; right?: ReactNode; icon?: ReactNode; tour?: string }) {
+export function Section({
+  title,
+  children,
+  right,
+  icon,
+  tour,
+  ready,
+}: {
+  title: string;
+  children: ReactNode;
+  right?: ReactNode;
+  icon?: ReactNode;
+  tour?: string;
+  /** false while its content is still loading (the guided tour waits). */
+  ready?: boolean;
+}) {
   return (
-    <div className="card" data-tour={tour}>
+    <div className="card" data-tour={tour} data-tour-ready={ready === undefined ? undefined : ready ? "true" : "false"}>
       <div className="mb-4 flex items-center justify-between gap-3">
         <h3 className="flex items-center gap-2 text-base font-semibold text-ink">
           {icon && <span className="text-accent">{icon}</span>}

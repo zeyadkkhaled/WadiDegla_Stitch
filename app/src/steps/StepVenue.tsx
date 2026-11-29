@@ -68,7 +68,8 @@ export default function StepVenue({
   onNext: () => void;
   busy: boolean;
 }) {
-  useStepTour("venue");
+  // Not while a calibration / analysis job runs for this match: start when it's done.
+  useStepTour("venue", !busy);
   const { settings, jobsVersion } = useStore();
   const [venues, setVenues] = useState<Venue[]>([]);
   const [venue, setVenue] = useState<Venue | null>(null);

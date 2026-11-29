@@ -81,8 +81,19 @@ fn vs_main(in: VertexInput) -> VertexOutput {
         } else {
             let lon = atan2(v.x, -v.z);
             let t = v.y / max(length(v.xz), 1e-6);
-            let cx = 2.0 * (lon - u.win.x) / (u.win.y - u.win.x) - 1.0;
-            let cy = 2.0 * (t - u.win.z) / (u.win.w - u.win.z) - 1.0;
+            // PANORAMA PATCH: curved with straightening k = cyl.y:
+            // x = tan(k lon) / k, y = tan(lat) / cos(k lon); k = 0 is the
+            // plain cylinder (x = lon, y = tan(lat)).
+            var px = lon;
+            var py = t;
+            let k = u.cyl.y;
+            if k > 0.0001 {
+                let a = clamp(k * lon, -1.45, 1.45);
+                px = tan(a) / k;
+                py = t / cos(a);
+            }
+            let cx = 2.0 * (px - u.win.x) / (u.win.y - u.win.x) - 1.0;
+            let cy = 2.0 * (py - u.win.z) / (u.win.w - u.win.z) - 1.0;
             out.clip_position = vec4<f32>(cx, cy, 0.5, 1.0);
         }
     } else {

@@ -117,11 +117,25 @@ export interface CameraAdjust {
   tint: number;
 }
 export const NO_ADJUST: CameraAdjust = { roll_deg: 0, exposure: 0, brightness: 0, contrast: 0, saturation: 0, temperature: 0, tint: 0 };
+export interface ProjectionWarning {
+  /** "cut" | "stretch" | "fill" | "bend" | "worse" */
+  kind: string;
+  value: number;
+  /** How far past the limit (1 = at the limit); used to show it again when worse. */
+  severity: number;
+}
 export interface ProjectionOption {
   frame: Frame;
+  view: FullPitchView | null;
   edge_growth: number;
   empty: number;
+  /** Share of the pitch outline outside the picture (0-1). */
+  outside: number;
+  /** Far-touchline bend as a share of the picture height. */
+  bend: number;
   score: number;
+  recommended: boolean;
+  warning: ProjectionWarning | null;
 }
 export interface FramingGeometry {
   centre_yaw: number;
@@ -153,6 +167,9 @@ export type Venue = {
   blend?: number | null;
   fill_style?: FillStyle;
   fill_color?: [number, number, number] | null;
+  curve?: number;
+  flat_aspect?: number | null;
+  alert_dismissed?: [Projection, number] | null;
 };
 export type FillStyle = "smart" | "blur" | "solid" | "crop";
 
@@ -243,6 +260,9 @@ export const api = {
     reset?: boolean;
     fill_style?: FillStyle;
     fill_color?: [number, number, number] | null;
+    curve?: number;
+    flat_aspect?: number; // 0 = the export's shape
+    dismiss_alert?: number;
   }) => invoke<Venue>("set_venue_framing", { req }),
   framingGeometry: (venueId: string) => invoke<FramingGeometry>("framing_geometry", { venueId }),
   projectionOptions: (venueId: string) => invoke<ProjectionOption[]>("projection_options", { venueId }),

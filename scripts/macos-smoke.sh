@@ -18,6 +18,8 @@ ditto "$mnt/Panorama Studio.app" "$work/Panorama Studio.app"
 hdiutil detach "$mnt" >/dev/null
 app="$work/Panorama Studio.app"
 bin="$app/Contents/MacOS/panorama-studio"
+# Run with a time limit (macOS has no `timeout`): a hang fails the test.
+limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 
 echo "== static checks"
 python3 "$root/scripts/macho-deps.py" "$app"
@@ -26,7 +28,7 @@ codesign --verify --strict --verbose=2 "$app"
 
 echo "== launch (headless self-check)"
 set +e
-DYLD_PRINT_LIBRARIES=1 "$bin" --self-check "$work/report.txt" >"$work/stdout.txt" 2>"$work/dyld.txt"
+DYLD_PRINT_LIBRARIES=1 limit 120 "$bin" --self-check "$work/report.txt" >"$work/stdout.txt" 2>"$work/dyld.txt"
 code=$?
 set -e
 cat "$work/report.txt" 2>/dev/null || cat "$work/stdout.txt"
@@ -47,9 +49,9 @@ fi
 
 echo "== as downloaded (quarantine attribute)"
 xattr -r -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$app"
-spctl --assess --type execute -vv "$app" 2>&1 || true
+limit 60 spctl --assess --type execute -vv "$app" 2>&1 || true
 set +e
-"$bin" --self-check "$work/report2.txt" >/dev/null 2>&1
+limit 120 "$bin" --self-check "$work/report2.txt" >/dev/null 2>&1
 code2=$?
 set -e
 if [ "$code2" -eq 0 ]; then

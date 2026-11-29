@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { t } from "../strings";
 import crest from "../../assets/club-crest.png";
 import gazelle from "../../assets/gazelle-gold-trim.png";
+import { GazelleLoader } from "./ui";
 
 /** One spotlight. `target` is a `data-tour` value; none = a centred welcome card. */
 export interface TourStep {
@@ -18,35 +19,51 @@ type Rect = { x: number; y: number; w: number; h: number };
 const PAD = 8;
 const GAP = 14;
 const CARD_W = 340;
+/** After this long without a ready target the user may go on or skip. */
+const SLOW_MS = 30000;
+/** A target that isn't on the page at all while nothing loads: skip the step. */
+const ABSENT_MS = 2500;
+
+const visible = (e: HTMLElement) => {
+  const r = e.getBoundingClientRect();
+  return e.offsetParent !== null && r.width > 0 && r.height > 0;
+};
+
+/** Async parts mark themselves data-tour-ready="false" until their first real
+ *  render (preview picture, outline image, comparison strip, framing panel). */
+const isReady = (e: HTMLElement) =>
+  !e.closest('[data-tour-ready="false"]') && !e.querySelector('[data-tour-ready="false"]');
+
+/** Something on the page is still loading. */
+const pageLoading = () => !!document.querySelector('[data-tour-ready="false"]');
 
 function findTarget(name?: string): HTMLElement | null {
   if (!name) return null;
   const els = [...document.querySelectorAll<HTMLElement>(`[data-tour="${name}"]`)];
   // The visible one (some screens render a target twice, e.g. responsive variants).
-  return els.find((e) => e.offsetParent !== null && e.getBoundingClientRect().width > 0) ?? null;
+  return els.find(visible) ?? null;
 }
 
-/** Wait up to `ms` for a target to appear (after navigation / loading). */
-async function waitFor(name: string | undefined, ms = 2500): Promise<HTMLElement | null> {
-  if (!name) return null;
-  const t0 = performance.now();
-  for (;;) {
-    const el = findTarget(name);
-    if (el) return el;
-    if (performance.now() - t0 > ms) return null;
-    await new Promise((r) => setTimeout(r, 100));
-  }
+/** The element of a step: present, visible, non-zero size and ready. */
+function readyTarget(name?: string): HTMLElement | null {
+  const el = findTarget(name);
+  return el && isReady(el) ? el : null;
 }
 
 /**
  * Spotlight walkthrough: a dimmed window with a rounded hole around the
  * current element (yellow ring), and a card with the explanation.
+ * A step waits for its element to be ready (no dimming meanwhile, a small
+ * "Loading the preview..." card); after 30 s the user may go on or skip it.
  * Keyboard: Right / Enter = next, Left = back, Esc = skip (asks first).
  */
 export default function Tour({ steps, onDone }: { steps: TourStep[]; onDone: (finished: boolean) => void }) {
   const [i, setI] = useState(0);
   const [rect, setRect] = useState<Rect | null>(null);
   const [ready, setReady] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const forced = useRef(false);
   const [confirmSkip, setConfirmSkip] = useState(false);
   const [view, setView] = useState({ w: window.innerWidth, h: window.innerHeight });
   const dir = useRef(1);
@@ -57,28 +74,48 @@ export default function Tour({ steps, onDone }: { steps: TourStep[]; onDone: (fi
 
   const measure = useCallback(() => {
     setView({ w: window.innerWidth, h: window.innerHeight });
-    const el = findTarget(step?.target);
+    const el = forced.current ? findTarget(step?.target) : readyTarget(step?.target);
     if (!el) return setRect(null);
     const r = el.getBoundingClientRect();
     setRect({ x: r.left - PAD, y: r.top - PAD, w: r.width + 2 * PAD, h: r.height + 2 * PAD });
   }, [step?.target]);
 
-  // Go to a step: wait for its element, scroll it into view, or skip it.
+  const skipStep = useCallback(() => {
+    // Skip in the direction we were going.
+    const n = i + dir.current;
+    if (n >= 0 && n < steps.length) setI(n);
+    else onDone(n >= steps.length);
+  }, [i, steps.length, onDone]);
+
+  // Go to a step: wait until its element is there, visible and ready (the
+  // preview may take a while), scroll it into view - or skip a step whose
+  // element isn't on this screen at all.
   useEffect(() => {
     let alive = true;
     setReady(false);
+    setWaiting(false);
+    setSlow(false);
+    forced.current = false;
     (async () => {
       if (!step) return;
       if (step.target) {
-        const el = await waitFor(step.target);
-        if (!alive) return;
-        if (!el) {
-          // Missing on this screen: skip in the direction we were going.
-          const n = i + dir.current;
-          if (n >= 0 && n < steps.length) setI(n);
-          else onDone(n >= steps.length);
-          return;
+        const t0 = performance.now();
+        let el: HTMLElement | null = null;
+        for (;;) {
+          if (!alive) return;
+          el = forced.current ? findTarget(step.target) : readyTarget(step.target);
+          if (el) break;
+          const dt = performance.now() - t0;
+          const present = !!findTarget(step.target);
+          if ((!present && !pageLoading() && dt > ABSENT_MS) || (forced.current && !present)) {
+            skipStep();
+            return;
+          }
+          if (dt > 300) setWaiting(true);
+          if (dt > SLOW_MS) setSlow(true);
+          await new Promise((r) => setTimeout(r, 150));
         }
+        setWaiting(false);
         el.scrollIntoView({ block: "center", inline: "nearest", behavior: "auto" });
         await new Promise((r) => setTimeout(r, 60));
       }
@@ -92,25 +129,47 @@ export default function Tour({ steps, onDone }: { steps: TourStep[]; onDone: (fi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [i]);
 
-  // Follow the element on resize, scroll, theme / design / direction changes.
+  // Follow the element on resize, scroll, theme / design / direction changes,
+  // and re-attach when React replaces it (MutationObserver) or it changes size
+  // (ResizeObserver).
   useEffect(() => {
-    const on = () => measure();
+    let raf = 0;
+    let watched: HTMLElement | null = null;
+    const ro = new ResizeObserver(() => on());
+    function on() {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        measure();
+        const el = findTarget(step?.target);
+        if (el !== watched) {
+          if (watched) ro.unobserve(watched);
+          if (el) ro.observe(el);
+          watched = el;
+        }
+      });
+    }
     window.addEventListener("resize", on);
     window.addEventListener("scroll", on, true);
     const mo = new MutationObserver(on);
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-design", "dir"] });
+    const body = new MutationObserver(on);
+    body.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-tour", "data-tour-ready"] });
     const iv = setInterval(on, 500); // layout shifts (images loading)
+    on();
     return () => {
+      cancelAnimationFrame(raf);
       window.removeEventListener("resize", on);
       window.removeEventListener("scroll", on, true);
       mo.disconnect();
+      body.disconnect();
+      ro.disconnect();
       clearInterval(iv);
     };
-  }, [measure]);
+  }, [measure, step?.target]);
 
   useLayoutEffect(() => {
     if (card.current) setCardSize({ w: card.current.offsetWidth, h: card.current.offsetHeight });
-  }, [i, ready, confirmSkip, view.w, view.h]);
+  }, [i, ready, confirmSkip, view.w, view.h, waiting, slow]);
 
   const next = () => {
     dir.current = 1;
@@ -131,6 +190,14 @@ export default function Tour({ steps, onDone }: { steps: TourStep[]; onDone: (fi
         e.stopPropagation();
         return;
       }
+      if (!ready) {
+        // Waiting for the screen: only Esc (skip the tour) does anything.
+        if (e.key !== "Escape") return;
+        setConfirmSkip(true);
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const rtl = document.documentElement.dir === "rtl";
       if (e.key === "Enter" || e.key === (rtl ? "ArrowLeft" : "ArrowRight")) next();
       else if (e.key === (rtl ? "ArrowRight" : "ArrowLeft")) back();
@@ -144,9 +211,45 @@ export default function Tour({ steps, onDone }: { steps: TourStep[]; onDone: (fi
   });
 
   if (!step) return null;
+  const { w: vw, h: vh } = view;
+
+  // Waiting for a slow part of the screen: no dimming, a small centred card.
+  if (waiting && !ready && !confirmSkip) {
+    return (
+      <div className="tour pointer-events-none fixed inset-0 z-[200] grid place-items-center" role="status" aria-live="polite" data-tour-waiting="true">
+        <div ref={card} className="tour-card pointer-events-auto rounded-2xl border border-line bg-panel p-5 text-ink shadow-2xl" style={{ width: Math.min(CARD_W, vw - 24) }}>
+          <div className="font-display text-base font-semibold">{step.title}</div>
+          <div className="mt-3">
+            <GazelleLoader label={t.tour.loading} size={30} />
+          </div>
+          {slow && (
+            <>
+              <p className="mt-3 text-sm text-muted">{t.tour.loadingSlow}</p>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <button className="btn btn-ghost btn-sm" onClick={() => setConfirmSkip(true)}>
+                  {t.tour.skip}
+                </button>
+                <span className="flex-1" />
+                <button className="btn btn-sm" onClick={skipStep}>
+                  {t.tour.skipStep}
+                </button>
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    forced.current = true;
+                  }}
+                >
+                  {t.tour.continueAnyway}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   // ---- card placement: below, above, after, before - whichever fits, then clamp.
-  const { w: vw, h: vh } = view;
   const cw = Math.min(cardSize.w, vw - 24);
   const ch = cardSize.h;
   let cx = (vw - cw) / 2;
@@ -173,7 +276,7 @@ export default function Tour({ steps, onDone }: { steps: TourStep[]; onDone: (fi
   const passThrough = !!(step.tryIt && rect);
 
   return (
-    <div className="tour fixed inset-0 z-[200]" role="dialog" aria-modal="true" aria-label={step.title}>
+    <div className="tour fixed inset-0 z-[200]" role="dialog" aria-modal="true" aria-label={step.title} data-tour-step={step.target ?? "welcome"}>
       {/* Dim layer with a hole: a huge shadow around the highlight box. */}
       <div
         className="tour-hole pointer-events-none fixed rounded-2xl"
@@ -200,7 +303,7 @@ export default function Tour({ steps, onDone }: { steps: TourStep[]; onDone: (fi
       <div
         ref={card}
         className="tour-card fixed rounded-2xl border border-line bg-panel p-5 text-ink shadow-2xl"
-        style={{ left: cx, top: cy, width: Math.min(CARD_W, vw - 24), opacity: ready ? 1 : 0 }}
+        style={{ left: cx, top: cy, width: Math.min(CARD_W, vw - 24), opacity: ready || confirmSkip ? 1 : 0 }}
       >
         {confirmSkip ? (
           <>

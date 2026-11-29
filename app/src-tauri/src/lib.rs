@@ -430,8 +430,17 @@ struct CameraFrames {
 }
 
 /// Left and right camera frames at timeline time `t` (sync check, outline drawing).
+/// Test copies only: PANO_TEST_DELAY_MS slows the preview commands down so
+/// the guided tour's "wait for the preview" can be checked.
+async fn test_delay() {
+    if let Some(ms) = std::env::var("PANO_TEST_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+        let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms))).await;
+    }
+}
+
 #[tauri::command]
 async fn camera_frames(state: State<'_, AppState>, id: String, t: f64, width: u32) -> CmdResult<CameraFrames> {
+    test_delay().await;
     let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
     if m.prepared_missing() {
         return Err(WORK_GONE.into());
@@ -508,6 +517,7 @@ struct PreviewFrame {
 /// Stitched preview frame (JPEG data URL).
 #[tauri::command]
 async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResult<PreviewFrame> {
+    test_delay().await;
     let lib = state.library().map_err(err)?;
     let m = lib.load_match(&req.id).map_err(err)?;
     if m.prepared_missing() {
@@ -860,6 +870,9 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 blend: None,
                 fill_style: Default::default(),
                 fill_color: None,
+                curve: 0.0,
+                flat_aspect: None,
+                alert_dismissed: None,
             };
             if let Some(old) = req.venue_id.as_ref().and_then(|id| lib.load_venue(id).ok()) {
                 venue.projection = old.projection;
@@ -869,6 +882,9 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 venue.blend = old.blend;
                 venue.fill_style = old.fill_style;
                 venue.fill_color = old.fill_color;
+                venue.curve = old.curve;
+                venue.flat_aspect = old.flat_aspect;
+                venue.cylindrical = old.cylindrical;
             }
             for (i, (w, h)) in [(3840u32, 1080u32), (1920, 1080)].into_iter().enumerate() {
                 venue.resolve_view(w, h)?;
@@ -925,6 +941,22 @@ async fn pitch_detect_inner(state: State<'_, AppState>, id: String) -> CmdResult
         .map_err(|e| format!("Could not find the pitch automatically ({e:#}). Please draw the outline by hand."))
 }
 
+/// Render size for a full-pitch export of `w`x`h`: the picture's own shape
+/// fitted inside, padded (letterboxed) when it is wider than the export.
+fn full_render_size(venue: &Venue, w: u32, h: u32) -> (u32, u32, Option<(u32, u32)>) {
+    let a = venue.picture_aspect().unwrap_or(3840.0 / 1080.0);
+    let out = w as f32 / h as f32;
+    if out < a - 0.05 {
+        // Wider picture than the export: full width, letterboxed.
+        (w, ((w as f32 / a).round() as u32).max(2) & !1, Some((w, h)))
+    } else if out > a + 0.05 && venue.picture_aspect().is_some() {
+        // Narrower Flat (cropped) picture: full height, its own width.
+        ((((h as f32 * a).round() as u32).max(4)) & !3, h, None)
+    } else {
+        (w, h, None)
+    }
+}
+
 #[derive(Deserialize)]
 struct FramingReq {
     venue_id: String,
@@ -954,6 +986,15 @@ struct FramingReq {
     fill_style: Option<panorama_core::frame::FillStyle>,
     #[serde(default)]
     fill_color: Option<[f32; 3]>,
+    /// Curved: straightening (0 = full cylinder .. 0.6).
+    #[serde(default)]
+    curve: Option<f32>,
+    /// Flat (cropped) picture shape; 0 = the export's.
+    #[serde(default)]
+    flat_aspect: Option<f32>,
+    /// The projection alert was closed at this severity.
+    #[serde(default)]
+    dismiss_alert: Option<f32>,
 }
 
 #[derive(Serialize)]
@@ -980,6 +1021,7 @@ async fn framing_geometry(state: State<'_, AppState>, venue_id: String) -> CmdRe
         let view = v.resolve_view(3840, 1080).map_err(err)?;
         let outside = match (&view.frame, roi.left.len() >= 3 && roi.right.len() >= 3) {
             (Some(f), true) => panorama_core::frame::outline_outside(&cal, &roi, f),
+            (None, true) if !view.cylindrical => panorama_core::frame::outline_outside_flat(&cal, &roi, view.yaw, view.pitch, view.fov, view.aspect),
             _ => 0.0,
         };
         Ok(FramingGeometry {
@@ -996,13 +1038,17 @@ async fn framing_geometry(state: State<'_, AppState>, venue_id: String) -> CmdRe
 /// Fit-pitch frame for each projection, scored (for the comparison strip).
 #[tauri::command]
 async fn projection_options(state: State<'_, AppState>, venue_id: String) -> CmdResult<Vec<panorama_core::frame::ProjectionOption>> {
+    test_delay().await;
     let lib = state.library().map_err(err)?;
     let v = lib.load_venue(&venue_id).map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let cal = v.effective_calibration().ok_or("The venue is not calibrated yet.")?;
-        let roi = v.field_roi.clone().filter(|r| r.left.len() >= 3 && r.right.len() >= 3).ok_or("Draw or find the field outline first.")?;
-        let (iw, ih) = v.video_size.unwrap_or((cal.left.width, cal.left.height));
-        view::projection_options(&cal, iw, ih, 3840.0 / 1080.0, &roi, v.panini).map_err(err)
+        if v.effective_calibration().is_none() {
+            return Err("The venue is not calibrated yet.".to_string());
+        }
+        if !v.field_roi.as_ref().is_some_and(|r| r.left.len() >= 3 && r.right.len() >= 3) {
+            return Err("Draw or find the field outline first.".to_string());
+        }
+        v.projection_options(3840, 1080).map_err(err)
     })
     .await
     .map_err(err)?
@@ -1026,6 +1072,19 @@ async fn set_venue_framing(state: State<'_, AppState>, req: FramingReq) -> CmdRe
             "panini" => Some(Projection::Panini),
             _ => None,
         };
+    }
+    // One setting for every mode: keep the old Curved / Flat switch in step.
+    if let Some(p) = v.projection {
+        v.cylindrical = p != panorama_core::frame::Projection::Flat;
+    }
+    if let Some(k) = req.curve {
+        v.curve = k.clamp(0.0, 0.6);
+    }
+    if let Some(a) = req.flat_aspect {
+        v.flat_aspect = (a > 0.0).then(|| a.clamp(1.0, 4.0));
+    }
+    if let Some(sev) = req.dismiss_alert {
+        v.alert_dismissed = v.effective_projection().map(|p| (p, sev));
     }
     if let Some(d) = req.panini {
         v.panini = d.clamp(0.0, 1.5);
@@ -1052,6 +1111,8 @@ async fn set_venue_framing(state: State<'_, AppState>, req: FramingReq) -> CmdRe
         v.framing = view::Framing::FitPitch;
         v.projection = None;
         v.panini = 1.0;
+        v.curve = 0.0;
+        v.flat_aspect = None;
         v.manual_frame = None;
         v.manual = None;
         v.adjust = Default::default();
@@ -1304,12 +1365,9 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
         let label = if mode == ViewMode::FullPitch { "Full pitch" } else { "Broadcast" };
         let suffix = if opts.preview_secs.is_some() { " (preview)" } else { "" };
         let output = unique_path(&out_dir.join(format!("{base} - {label}{clip_sfx}{suffix}.mp4")));
-        // Letterbox 16:9: render the 32:9 view and pad.
-        let (rw, rh, pad) = if mode == ViewMode::FullPitch && (w as f32 / h as f32) < 2.5 {
-            (w, (w * 1080 / 3840) & !1, Some((w, h)))
-        } else {
-            (w, h, None)
-        };
+        // Letterbox 16:9: render the 32:9 view and pad. Flat (cropped) with its
+        // own picture shape renders at that shape.
+        let (rw, rh, pad) = if mode == ViewMode::FullPitch { full_render_size(&venue, w, h) } else { (w, h, None) };
         let full_pitch = if mode == ViewMode::FullPitch {
             let v = venue.resolve_view(rw, rh).map_err(err)?;
             let _ = lib.save_venue(&venue);
@@ -1538,8 +1596,14 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
                 let seg0 = m.segments.first().copied().unwrap_or(Segment { start: 0.0, end: tl.duration() });
                 let start = seg0.start + ((seg0.end - seg0.start) / 2.0 - 5.0).max(0.0);
                 let test = std::env::temp_dir().join(format!("panorama-estimate-{}.mp4", std::process::id()));
-                let (rw, rh) = if mode == ViewMode::FullPitch && (w as f32 / h as f32) < 2.5 { (w, (w * 1080 / 3840) & !1) } else { (w, h) };
                 let venue = m.venue_id.as_ref().and_then(|v| lib.load_venue(v).ok());
+                let (rw, rh) = match (&venue, mode) {
+                    (Some(v), ViewMode::FullPitch) => {
+                        let (a, b, _) = full_render_size(v, w, h);
+                        (a, b)
+                    }
+                    _ => (w, h),
+                };
                 let mut cal = venue.as_ref().and_then(|v| v.calibration.clone()).ok_or("The venue is not calibrated yet.")?;
                 if cal.field_roi.is_none() {
                     cal.field_roi = venue.as_ref().and_then(|v| v.field_roi.clone());
@@ -1865,10 +1929,18 @@ fn init_logging(dir: &Path) {
 
 /// `--self-check`: load FFmpeg, ONNX Runtime and the GPU, print a report (and
 /// write it to `out` - a GUI exe has no console on Windows), exit 0 / 1.
+/// The app version as built (tauri.conf.json; CI sets it from the tag).
+fn app_version() -> String {
+    serde_json::from_str::<serde_json::Value>(include_str!("../tauri.conf.json"))
+        .ok()
+        .and_then(|v| v["version"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+}
+
 pub fn self_check_cli(out: Option<PathBuf>) -> i32 {
     let exe = std::env::current_exe().unwrap_or_default();
     let require_gpu = std::env::var_os("PANO_SELFCHECK_REQUIRE_GPU").is_some();
-    let (ok, report) = panorama_core::selfcheck::run(&exe, env!("CARGO_PKG_VERSION"), require_gpu);
+    let (ok, report) = panorama_core::selfcheck::run(&exe, &app_version(), require_gpu);
     println!("{report}");
     if let Some(p) = out {
         let _ = std::fs::write(p, &report);

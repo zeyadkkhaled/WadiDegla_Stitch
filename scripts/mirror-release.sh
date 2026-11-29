@@ -12,6 +12,6 @@ gh release download "$tag" --repo "$private" --dir "$work/art"
 gh release view "$tag" --repo "$private" --json body --jq .body > "$work/notes.md"
 # Rebuild latest.json so every download URL points at the public repo.
 python "$root/scripts/make-latest-json.py" "$tag" "$work/art" "$work/notes.md" \
-  "https://github.com/$PUBLIC_REPO/releases/download/$tag" > "$work/art/latest.json"
+  "https://github.com/$PUBLIC_REPO/releases/download/updater" > "$work/art/latest.json"
 bash "$root/scripts/publish-public.sh" "$tag" "$work/art" "$work/notes.md"
 rm -rf "$work"
