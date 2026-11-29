@@ -3,6 +3,16 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
+## 0.3.3
+
+- **No more dark wedges at the seam.** Every empty area is now filled, in the preview and in the export,
+  including the top and bottom of the seam with Fit pitch + Panini.
+- **Lens check for close calls.** When the left and right phones' lens guesses are close, the app tests the best
+  three again on more frames, and Venue says "Lens uncertain, check it". If your venue was set up before 0.3.3,
+  run the venue calibration again once.
+- **Match clock counts recording time by default.** It shows the time since the first phone started recording;
+  "Kick-off = 00:00" and "At this frame the clock reads..." are still there.
+
 ## 0.3.2
 
 - **Mac app fixed: Mac users must download it again once.** Versions 0.1.0 - 0.3.1 closed straight away on every

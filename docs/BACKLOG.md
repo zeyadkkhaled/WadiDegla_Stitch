@@ -9,3 +9,4 @@
 - **Not planned: independent per-camera zoom.** Each camera could be scaled on its own, but players would change size as they cross the seam (and lines would kink there). v0.3 instead frames each end of the pitch on its own with an off-centre (lens-shift) window over one consistent projection, which solves the same problem without breaking the stitch geometry.
 - Per-camera roll is applied as a rotation of each camera plane (`zRz` / `xRz` in the calibration layout); large values (> 2 deg) slowly misalign the seam - an automatic horizon levelling from the pitch lines would be nicer.
 - Camera-drift tracking (re-solve the rig during a match): only if drift is ever confirmed. v0.3.3 found the seam gaps / kink came from the fill and the lens choice, not from drift.
+- **Open (v0.3.3, released as is): framing issue reported by the user after testing the local v0.3.3 build.** Details come in the next round; fix it there.
