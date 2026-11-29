@@ -88,6 +88,9 @@ enum Cmd {
         /// Ignore the phone model tag in the files and use --model.
         #[arg(long)]
         force_model: bool,
+        /// Phone model for the right camera only (overrides its tag and --model).
+        #[arg(long)]
+        right_model: Option<String>,
         /// Seconds (left video time) to skip at the start when sampling frames.
         #[arg(long, default_value_t = 0.0)]
         skip_start: f64,
@@ -338,7 +341,7 @@ fn main() -> Result<()> {
             };
             let (w, h) = (li.width, li.height);
             let (l2, r2) = (left.clone(), right.clone());
-            let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams, rp: &panorama_core::reco_core::calibration::CameraParams| {
+            let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams, rp: &panorama_core::reco_core::calibration::CameraParams, frames: usize| {
                 let t0 = std::time::Instant::now();
                 let r = calibrate::calibrate(&calibrate::CalibrateRequest {
                     left: l2.clone(),
@@ -346,7 +349,7 @@ fn main() -> Result<()> {
                     left_lens: lp.clone(),
                     right_lens: rp.clone(),
                     sync_offset_frames: off,
-                    num_frames: 6,
+                    num_frames: frames,
                     skip_start_secs: 0.0,
                     skip_end_secs: 0.0,
                     field_roi: None,
@@ -403,6 +406,7 @@ fn main() -> Result<()> {
             model,
             lens_rank,
             force_model,
+            right_model,
             skip_start,
             skip_end,
         } => {
@@ -428,7 +432,13 @@ fn main() -> Result<()> {
                 Ok(lens::LensChoice { params: lens::scale_to(&lens::load(&c)?, w, h), candidate: Some(c) })
             };
             let ll = pick(li.model.as_deref(), li.width, li.height)?;
-            let rl = pick(ri.model.as_deref(), ri.width, ri.height)?;
+            let rl = match &right_model {
+                Some(m) => {
+                    let c = lens::ranked_for_model(m, ri.width, ri.height).into_iter().next().context("no lens profile")?;
+                    lens::LensChoice { params: lens::scale_to(&lens::load(&c)?, ri.width, ri.height), candidate: Some(c) }
+                }
+                None => pick(ri.model.as_deref(), ri.width, ri.height)?,
+            };
             eprintln!(
                 "lenses: left {} / right {}",
                 ll.candidate.as_ref().map(|c| c.label()).unwrap_or_default(),

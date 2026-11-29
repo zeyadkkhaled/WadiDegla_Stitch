@@ -403,6 +403,13 @@ impl MatchProject {
         self.prepared.as_ref().is_some_and(|p| !p.left.path.is_file() || !p.right.path.is_file())
     }
 
+    /// The clock with its recording offset filled in from the sync (seconds
+    /// the earlier phone ran before the stitched timeline starts).
+    pub fn clock_with_offset(&self, c: &crate::clock::ClockOptions) -> crate::clock::ClockOptions {
+        let fps = self.sync.as_ref().map(|s| s.fps).filter(|f| *f > 1.0).unwrap_or(30000.0 / 1001.0);
+        crate::clock::ClockOptions { recording_offset: self.sync_offset().unsigned_abs() as f64 / fps, ..c.clone() }
+    }
+
     /// The sync offset in effect (override or detected).
     pub fn sync_offset(&self) -> i64 {
         self.sync_override

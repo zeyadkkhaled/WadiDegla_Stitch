@@ -374,7 +374,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     );
 
     // Bounds check — v2 uses separate textures (no stacking)
-    if distorted_uv.x < 0.0 || distorted_uv.x > 1.0 ||
+    // PANORAMA PATCH (fill): in the fill pass a point outside the camera's
+    // own plane is empty too, even when the lens model folds it back inside
+    // the image (strong distortion past the edge) - the picture pass never
+    // draws there, so without this the seam's corners stayed black.
+    let fill_pass = u.lens_preview.z > 0.5 && u.lens_preview.z < 1.5;
+    // Also under the picture's feathered border (see below), so the feather
+    // melts into fill, not into black.
+    let d_edge = min(min(distorted_uv.x, 1.0 - distorted_uv.x), min(distorted_uv.y, 1.0 - distorted_uv.y));
+    let off_plane = fill_pass && (in.uv.x < 0.0 || in.uv.x > 1.0 || in.uv.y < 0.0 || in.uv.y > 1.0 || d_edge < 0.03);
+    if off_plane || distorted_uv.x < 0.0 || distorted_uv.x > 1.0 ||
        distorted_uv.y < 0.0 || distorted_uv.y > 1.0 {
         // PANORAMA PATCH: soft edge fill instead of empty canvas
         // (lens_preview.z > 0.5). The left plane fills everywhere (it is

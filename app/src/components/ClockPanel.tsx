@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, errText, fmtTime, type ClockOptions, type Corner, type MatchProject } from "../api";
+import { api, errText, fmtTime, type ClockMode, type ClockOptions, type Corner, type MatchProject } from "../api";
 import { t } from "../strings";
 import { Section, Spinner } from "./ui";
 import { parseTime } from "../steps/StepTrim";
@@ -12,6 +12,7 @@ export function defaultClock(m: MatchProject): ClockOptions {
   const short = (s: string, d: string) => (s.trim() || d).replace(/\s+/g, "").slice(0, 3).toUpperCase();
   return {
     enabled: false,
+    mode: "recording",
     first: { t: kick, reading: 0 },
     second: main.length > 1 ? { t: main[1].start, reading: half * 60 } : null,
     half_minutes: half,
@@ -46,8 +47,22 @@ function TimeBox({ value, onChange, title }: { value: number; onChange: (v: numb
   );
 }
 
+/** Seconds the earlier phone recorded before the stitched timeline starts. */
+export function recordingOffset(m: MatchProject): number {
+  const frames = m.sync_override ?? m.sync?.offset_frames ?? 0;
+  const fps = m.sync?.fps && m.sync.fps > 1 ? m.sync.fps : 30000 / 1001;
+  return Math.abs(frames) / fps;
+}
+
+/** The mode in effect (same rule as the backend). */
+export function clockMode(c: ClockOptions): ClockMode {
+  return c.mode ?? (c.first && c.first.reading !== 0 ? "custom" : "recording");
+}
+
 export default function ClockPanel({ m, clock, onChange }: { m: MatchProject; clock: ClockOptions; onChange: (c: ClockOptions) => void }) {
-  const [manual, setManual] = useState(clock.first != null && clock.first.reading !== 0);
+  const mode = clockMode(clock);
+  const manual = mode === "custom";
+  const startT = m.segments[0]?.start ?? m.suggestion?.start ?? 0;
   const [previewT, setPreviewT] = useState((clock.first?.t ?? 0) + 600);
   const [img, setImg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -83,21 +98,25 @@ export default function ClockPanel({ m, clock, onChange }: { m: MatchProject; cl
       <p className="text-xs text-muted">{t.clock.help}</p>
       {clock.enabled && (
         <div className="mt-3 space-y-3 text-sm">
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-col gap-1">
+            <label className="flex items-center gap-2">
+              <input type="radio" checked={mode === "recording"} onChange={() => set({ mode: "recording" })} />
+              <span className="font-medium">{t.clock.recording}</span>
+              <span className="text-muted">
+                ({t.clock.recordingStart.replace("{time}", fmtTime(recordingOffset(m) + startT))}) - {t.clock.isDefault}
+              </span>
+            </label>
             <label className="flex items-center gap-2">
               <input
                 type="radio"
-                checked={!manual}
-                onChange={() => {
-                  setManual(false);
-                  set({ first: { t: m.suggestion?.start ?? clock.first?.t ?? 0, reading: 0 } });
-                }}
+                checked={mode === "kick_off"}
+                onChange={() => set({ mode: "kick_off", first: { t: m.suggestion?.start ?? clock.first?.t ?? 0, reading: 0 } })}
               />
               {t.clock.auto}
               {m.suggestion && <span className="text-muted">({fmtTime(m.suggestion.start)})</span>}
             </label>
             <label className="flex items-center gap-2">
-              <input type="radio" checked={manual} onChange={() => setManual(true)} />
+              <input type="radio" checked={manual} onChange={() => set({ mode: "custom" })} />
               {t.clock.manual}
             </label>
           </div>

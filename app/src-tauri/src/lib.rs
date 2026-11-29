@@ -595,7 +595,7 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
     let t = req.t.map(|t| t.clamp(0.0, (tl.duration() - 0.1).max(0.0)));
     let (mut image, t) = state.preview.stitched(spec, t, req.step, pose).map_err(err)?;
     if let Some(c) = &req.clock {
-        image = clock_on_data_url(&image, c, t).map_err(err)?;
+        image = clock_on_data_url(&image, &m.clock_with_offset(c), t).map_err(err)?;
     }
     Ok(PreviewFrame {
         image,
@@ -746,7 +746,7 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 let (l3, r3) = (l.clone(), r.clone());
                 let (ss, se) = (tl.to_left(skip_start), skip_end);
                 let cancel = rep.cancel.clone();
-                let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams, rp: &panorama_core::reco_core::calibration::CameraParams| {
+                let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams, rp: &panorama_core::reco_core::calibration::CameraParams, frames: usize| {
                     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                         return None;
                     }
@@ -756,7 +756,7 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                         left_lens: lp.clone(),
                         right_lens: rp.clone(),
                         sync_offset_frames: tl.offset_frames,
-                        num_frames: 6,
+                        num_frames: frames,
                         skip_start_secs: ss,
                         skip_end_secs: se,
                         field_roi: None,
@@ -1398,7 +1398,7 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
             quality_value: opts.quality_value,
             fps_out: opts.fps_out,
             audio: opts.audio,
-            clock: m.clock.clone().filter(|c| c.enabled),
+            clock: m.clock.as_ref().filter(|c| c.enabled).map(|c| m.clock_with_offset(c)),
             adjust: venue.adjust,
             seam_offset: venue.seam_offset,
             blend: venue.blend,
@@ -1632,7 +1632,7 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
                     quality_value: opts.quality_value,
                     fps_out: None,
                     audio: opts.audio,
-                    clock: m.clock.clone().filter(|c| c.enabled),
+                    clock: m.clock.as_ref().filter(|c| c.enabled).map(|c| m.clock_with_offset(c)),
                     adjust: venue.as_ref().map(|v| v.adjust).unwrap_or_default(),
                     seam_offset: venue.as_ref().map(|v| v.seam_offset).unwrap_or(0.0),
                     blend: venue.as_ref().and_then(|v| v.blend),

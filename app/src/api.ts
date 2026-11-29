@@ -360,8 +360,14 @@ export interface ClockAnchor {
   t: number;
   reading: number;
 }
+export type ClockMode = "recording" | "kick_off" | "custom";
+
 export interface ClockOptions {
   enabled: boolean;
+  /** null (older matches) = custom if the anchor reads something other than 0, else recording. */
+  mode?: ClockMode | null;
+  /** Filled in by the backend from the sync. */
+  recording_offset?: number;
   first: ClockAnchor | null;
   second: ClockAnchor | null;
   half_minutes: number;

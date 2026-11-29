@@ -38,12 +38,31 @@ pub struct Anchor {
     pub reading: f64,
 }
 
+/// What the clock counts.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockMode {
+    /// Time since the earlier phone started recording (default): the first
+    /// stitched frame reads the sync offset, plus any trimmed start.
+    Recording,
+    /// 00:00 at kick-off (the first anchor, reading 0), halves capped.
+    KickOff,
+    /// "At this frame the clock reads ..." (the first anchor), halves capped.
+    Custom,
+}
+
 /// Everything about the overlay (stored with the match).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ClockOptions {
     /// Burn the clock into exports.
     pub enabled: bool,
+    /// What the clock counts; None (older matches) = Custom if the anchor
+    /// reads something other than 0, else Recording.
+    pub mode: Option<ClockMode>,
+    /// Seconds the earlier phone recorded before the stitched timeline
+    /// starts (|sync offset|). Filled in by the app from the match's sync.
+    pub recording_offset: f64,
     /// First-half anchor (kick-off).
     pub first: Option<Anchor>,
     /// Second-half anchor (second-half kick-off); None = the clock keeps
@@ -73,6 +92,8 @@ impl Default for ClockOptions {
     fn default() -> Self {
         Self {
             enabled: false,
+            mode: None,
+            recording_offset: 0.0,
             first: None,
             second: None,
             half_minutes: 45,
@@ -90,6 +111,9 @@ impl Default for ClockOptions {
 
 /// The clock text at a timeline second, e.g. "12:34", "45:00 +2", "67:10".
 pub fn clock_text(o: &ClockOptions, t: f64) -> String {
+    if o.effective_mode() == ClockMode::Recording {
+        return hmmss(t.max(0.0) + o.recording_offset.abs());
+    }
     let half = o.half_minutes.max(1) as f64 * 60.0;
     let (anchor, start, cap) = match (o.first, o.second) {
         (_, Some(s)) if t >= s.t => (s, half, 2.0 * half),
@@ -103,6 +127,22 @@ pub fn clock_text(o: &ClockOptions, t: f64) -> String {
     } else {
         mmss(secs)
     }
+}
+
+impl ClockOptions {
+    /// The mode in effect (see [`ClockOptions::mode`]).
+    pub fn effective_mode(&self) -> ClockMode {
+        self.mode.unwrap_or(match self.first {
+            Some(a) if a.reading != 0.0 => ClockMode::Custom,
+            _ => ClockMode::Recording,
+        })
+    }
+}
+
+/// "13:34", or "1:02:03" past an hour.
+fn hmmss(s: f64) -> String {
+    let s = s.max(0.0).floor() as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { mmss(s as f64) }
 }
 
 fn mmss(s: f64) -> String {
@@ -369,10 +409,37 @@ mod tests {
     fn opts() -> ClockOptions {
         ClockOptions {
             enabled: true,
+            mode: Some(ClockMode::KickOff),
             first: Some(Anchor { t: 100.0, reading: 0.0 }),
             second: Some(Anchor { t: 4000.0, reading: 2700.0 }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn recording_clock_counts_from_the_earlier_phone() {
+        // One phone started 13:34 before the other: the first stitched frame reads 13:34.
+        let mut o = ClockOptions { enabled: true, recording_offset: 814.0, ..Default::default() };
+        assert_eq!(o.effective_mode(), ClockMode::Recording);
+        assert_eq!(clock_text(&o, 0.0), "13:34");
+        // Trimmed start of 4:33 and 10 s into the export.
+        assert_eq!(clock_text(&o, 273.0 + 10.0), "18:17");
+        // No half cap; hours past 60 minutes.
+        assert_eq!(clock_text(&o, 2900.0), "1:01:54");
+        // The sign of the sync offset does not matter.
+        o.recording_offset = -814.0;
+        assert_eq!(clock_text(&o, 0.0), "13:34");
+        // Kick-off mode keeps the old behaviour.
+        o.mode = Some(ClockMode::KickOff);
+        o.first = Some(Anchor { t: 273.0, reading: 0.0 });
+        assert_eq!(clock_text(&o, 283.0), "00:10");
+        // Older matches: a custom reading means Custom, 0 means Recording.
+        let old = ClockOptions { first: Some(Anchor { t: 10.0, reading: 754.0 }), ..Default::default() };
+        assert_eq!(old.effective_mode(), ClockMode::Custom);
+        assert_eq!(clock_text(&old, 20.0), "12:44");
+        let old0 = ClockOptions { first: Some(Anchor { t: 10.0, reading: 0.0 }), recording_offset: 60.0, ..Default::default() };
+        assert_eq!(old0.effective_mode(), ClockMode::Recording);
+        assert_eq!(clock_text(&old0, 0.0), "01:00");
     }
 
     #[test]

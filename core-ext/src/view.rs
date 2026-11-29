@@ -793,6 +793,19 @@ pub fn empty_fraction(cal: &MatchCalibration, in_w: u32, in_h: u32, v: &FullPitc
     Ok(coverage_of(&px, aw, ah).total as f32 / (aw * ah) as f32)
 }
 
+/// Pixels left empty (black) after the fill, as a share of the frame: grey
+/// test frames, so any near-black pixel is a gap neither the picture nor the
+/// fill reached (the dark wedges at the top / bottom of the seam).
+pub fn unfilled_fraction(cal: &MatchCalibration, in_w: u32, in_h: u32, v: &FullPitchView, out_w: u32) -> Result<f32> {
+    let ah = ((out_w as f32 / v.aspect).round() as u32).max(16) & !1;
+    let mut r = Renderer::new(cal, out_w, ah, in_w, in_h)?;
+    let grey = flat_frame(in_w, in_h, 180);
+    let mut v2 = *v;
+    v2.fill = true;
+    let px = r.render_view(&grey, &grey, &v2)?;
+    Ok(coverage_of(&px, out_w, ah).total as f32 / (out_w * ah) as f32)
+}
+
 /// Bisection for the zero crossing of an increasing-or-decreasing function.
 /// Returns `None` when there is no sign change in `[a, b]`.
 fn bisect(a: f32, b: f32, mut f: impl FnMut(f32) -> Result<f32>) -> Result<Option<f32>> {

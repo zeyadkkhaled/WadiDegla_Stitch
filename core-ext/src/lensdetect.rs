@@ -384,8 +384,24 @@ pub struct DetectInput<'a> {
     pub right_duration: f64,
 }
 
-/// Calibrate with a pair of profiles and return (confidence, matches, error).
-pub type CalibrateFn<'a> = dyn FnMut(&CameraParams, &CameraParams) -> Option<(f64, usize, Option<f64>)> + 'a;
+/// Calibrate with a pair of profiles on `frames` sampled frame pairs and
+/// return (confidence, matches, error).
+pub type CalibrateFn<'a> = dyn FnMut(&CameraParams, &CameraParams, usize) -> Option<(f64, usize, Option<f64>)> + 'a;
+
+/// Frame pairs for the first calibration pass, and for the re-test of close
+/// candidates (one 6-frame sample is noisy: on the full first half the top
+/// three swapped places between 05:00 and 30:00).
+pub const FRAMES_FIRST: usize = 6;
+/// See [`FRAMES_FIRST`].
+pub const FRAMES_RETEST: usize = 12;
+
+/// Confidence of the best calibrated candidate: softmax over the calibrated
+/// scores (temperature 0.05). `v` sorted best first.
+pub fn best_confidence(v: &[CandidateScore]) -> f64 {
+    let Some(best) = v.first() else { return 0.0 };
+    let z: f64 = v.iter().filter(|s| s.calib_confidence.is_some()).map(|s| ((s.score - best.score) / 0.05).exp()).sum();
+    (1.0 / z.max(1.0)).clamp(0.0, 0.99)
+}
 
 /// Detect both cameras. `calibrate` runs a real calibration for a pair of
 /// profiles (None when it fails); it is only called when a side has no
@@ -465,7 +481,7 @@ pub fn detect(inp: &DetectInput, calibrate: &mut CalibrateFn, mut progress: impl
                 if i == 0 { "left" } else { "right" }
             ));
             let Some(me) = load_choice(&s.candidate, w, h) else { continue };
-            let res = if i == 0 { calibrate(&me.params, &other.params) } else { calibrate(&other.params, &me.params) };
+            let res = if i == 0 { calibrate(&me.params, &other.params, FRAMES_FIRST) } else { calibrate(&other.params, &me.params, FRAMES_FIRST) };
             let s = &mut scored[i][k];
             if let Some((conf, matches, err)) = res {
                 s.calib_confidence = Some(conf);
@@ -477,9 +493,32 @@ pub fn detect(inp: &DetectInput, calibrate: &mut CalibrateFn, mut progress: impl
             s.score = combine(s);
         }
         // Candidates that were not calibrated rank below calibrated ones.
-        scored[i].sort_by(|a, b| {
-            (b.calib_confidence.is_some(), b.score).partial_cmp(&(a.calib_confidence.is_some(), a.score)).unwrap_or(std::cmp::Ordering::Equal)
-        });
+        let order = |v: &mut Vec<CandidateScore>| {
+            v.sort_by(|a, b| {
+                (b.calib_confidence.is_some(), b.score).partial_cmp(&(a.calib_confidence.is_some(), a.score)).unwrap_or(std::cmp::Ordering::Equal)
+            })
+        };
+        order(&mut scored[i]);
+        // Close call: re-test the best three on a larger sample and rank by that.
+        if best_confidence(&scored[i]) < 0.6 {
+            for k in 0..scored[i].len().min(3) {
+                if scored[i][k].calib_confidence.is_none() {
+                    continue;
+                }
+                let c = scored[i][k].candidate.clone();
+                progress(&format!("Re-testing lens {} on the {} camera", short_label(&c), if i == 0 { "left" } else { "right" }));
+                let Some(me) = load_choice(&c, w, h) else { continue };
+                let res = if i == 0 { calibrate(&me.params, &other.params, FRAMES_RETEST) } else { calibrate(&other.params, &me.params, FRAMES_RETEST) };
+                if let Some((conf, matches, err)) = res {
+                    let s = &mut scored[i][k];
+                    s.calib_confidence = Some(conf);
+                    s.matches = Some(matches);
+                    s.reproj_px = err;
+                    s.score = combine(s);
+                }
+            }
+            order(&mut scored[i]);
+        }
     }
     let make = |i: usize| -> LensDetection {
         if let Some(ch) = &from_meta[i] {
@@ -488,10 +527,7 @@ pub fn detect(inp: &DetectInput, calibrate: &mut CalibrateFn, mut progress: impl
         let v = &scored[i];
         match v.first().and_then(|s| load_choice(&s.candidate, w, h).map(|c| (s, c))) {
             Some((best, ch)) if best.score > 0.05 => {
-                // Softmax over calibrated candidates (temperature 0.05).
-                let cal: Vec<f64> = v.iter().filter(|s| s.calib_confidence.is_some()).map(|s| s.score).collect();
-                let z: f64 = cal.iter().map(|s| ((s - best.score) / 0.05).exp()).sum();
-                LensDetection { camera: ids[i].clone(), choice: ch, source: LensSource::Auto, confidence: (1.0 / z.max(1.0)).clamp(0.0, 0.99), scored: v.clone() }
+                LensDetection { camera: ids[i].clone(), choice: ch, source: LensSource::Auto, confidence: best_confidence(v), scored: v.clone() }
             }
             _ => LensDetection { camera: ids[i].clone(), choice: fallback.clone(), source: LensSource::Fallback, confidence: 0.0, scored: v.clone() },
         }

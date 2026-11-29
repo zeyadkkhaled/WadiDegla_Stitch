@@ -610,3 +610,28 @@ free, D: 63 GB free.
 - Exports of all looks checked on the short pair only; the full-match pair was not re-checked this round.
 - Clean-up: test profile, inspection downloads, regression files, local installers and logs deleted (~680 MB);
   C: 20 GB free, D: 63 GB free.
+
+# v0.3.3 - Panini gaps, fill, seam, clock (local build, not pushed)
+## Diagnosis
+- Diffed v0.3.1..HEAD (projection maths, fit solver, merged projection setting, fill shader, venue loading, lens
+  detection): Panini fit path unchanged. Built `pano` at v0.3.1 and rendered the same calibration: identical frame
+  (edges -83.0/+76.2/-34.4/+14.3 deg = your "width 159 deg") and pixel-identical stills (4508 black px at the bottom
+  centre in both). So no code regression: the gaps follow the calibration.
+- The venue `home-ground` was recalibrated for the full match on 29 Nov (sync 24408 frames), replacing the 27 Nov
+  calibration of the clean video, and the left camera got iPhone 13 - the worst of the top 4 at 05:00 and 30:00.
+- Root cause of the wedges (all versions): fill bug. Past the image edge the lens model folds points back inside the
+  image, so the fill pass skipped them while the picture plane never reached them (pure 0,0,0 pixels).
+## Fixes
+- Engine patch 9 (fill pass also covers off-plane points and the feathered border). Fit-pitch/Panini framing
+  unchanged; Flat (cropped) / Curved and alerts untouched.
+- `core-ext/tests/panini_fill.rs`: Panini edges (+-0.3 deg) and 0 unfilled pixels for the short-pair and full-match
+  calibrations; fails without patch 9 (0.29 % / 0.33 % black).
+- Black px at top/bottom seam centre: full match 05:30 still 0 / 5811 -> 0 / 0 (38 pure-black px left in the whole
+  frame, all real dark content); short-pair export 0 / 0 (v0.3.2 export of it: 416 / 1297), border check 0.
+- Lens: reprojection error of the left camera (05:00 / 30:00): iPhone 13 (venue) 0.91 / 0.94 px; Pixel 7 0.21 /
+  0.43; S23 Ultra 0.53 / 0.00; iPhone 11 1.00 / 0.81 - all under 3 px, so no new default. Close calls (< 60 %)
+  now re-test the top 3 on 12 frame pairs; Venue says "Lens uncertain, check it". Recalibrate the venue to drop
+  the iPhone 13 choice. `pano calibrate --right-model` added for these tests.
+- Match clock: new default mode "Time since the first phone started recording" (first frame = |sync offset| +
+  trimmed start, no half cap, h:mm:ss past an hour); "Kick-off = 00:00" and "At this frame the clock reads..."
+  kept. Older matches with a custom reading stay custom. Unit test for the offset maths.
