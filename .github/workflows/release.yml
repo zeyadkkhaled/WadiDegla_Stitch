@@ -9,8 +9,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to (re)build, e.g. v0.1.1"
+        description: "Existing tag (or branch) to build, e.g. v0.1.1 or main"
         required: true
+      version:
+        description: "Version to stamp (default: the tag without 'v'), e.g. 0.3.2-rc.1"
+        required: false
+        default: ""
+      publish:
+        description: "Publish the release (off = build + smoke tests only)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -68,7 +76,8 @@ jobs:
       - name: Version from tag
         shell: bash
         run: |
-          v="${TAG#v}"
+          v="${{ github.event.inputs.version }}"
+          [ -n "$v" ] || v="${TAG#v}"
           echo "VERSION=$v" >> "$GITHUB_ENV"
           # Keep app, crate and bundle versions in step with the tag.
           node -e "const f='app/src-tauri/tauri.conf.json';const c=require('./'+f);c.version=process.argv[1];require('fs').writeFileSync(f,JSON.stringify(c,null,2))" "$v"
@@ -214,6 +223,26 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: bash scripts/macos-package.sh "target/${{ matrix.target }}/release/bundle/macos/Panorama Studio.app" "${{ matrix.name }}"
 
+      # A release is only published when the packaged app really starts.
+      - name: Smoke test the packaged app (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: bash scripts/macos-smoke.sh "$(ls target/macos-out/*.dmg | head -1)"
+
+      - name: Smoke test the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "target/${{ matrix.target }}/release/bundle/nsis/*.exe" | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP "ps-install"
+          $p = Start-Process $exe.FullName -ArgumentList "/S", "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit $($p.ExitCode)" }
+          $rep = Join-Path $env:RUNNER_TEMP "selfcheck.txt"
+          $p = Start-Process (Join-Path $dir "panorama-studio.exe") -ArgumentList "--self-check", $rep -Wait -PassThru
+          Get-Content $rep
+          if ($p.ExitCode -ne 0) { throw "self-check failed (exit $($p.ExitCode))" }
+
       - name: Collect artifacts
         shell: bash
         run: |
@@ -237,6 +266,7 @@ jobs:
   release:
     name: Publish release
     needs: build
+    if: github.event_name == 'push' || github.event.inputs.publish != 'false'
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}

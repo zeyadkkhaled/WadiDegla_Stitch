@@ -1863,6 +1863,19 @@ fn init_logging(dir: &Path) {
         .try_init();
 }
 
+/// `--self-check`: load FFmpeg, ONNX Runtime and the GPU, print a report (and
+/// write it to `out` - a GUI exe has no console on Windows), exit 0 / 1.
+pub fn self_check_cli(out: Option<PathBuf>) -> i32 {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let require_gpu = std::env::var_os("PANO_SELFCHECK_REQUIRE_GPU").is_some();
+    let (ok, report) = panorama_core::selfcheck::run(&exe, env!("CARGO_PKG_VERSION"), require_gpu);
+    println!("{report}");
+    if let Some(p) = out {
+        let _ = std::fs::write(p, &report);
+    }
+    if ok { 0 } else { 1 }
+}
+
 /// Entry point.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

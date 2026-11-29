@@ -30,6 +30,7 @@ pub mod prepare;
 pub mod preview;
 pub mod project;
 pub mod report;
+pub mod selfcheck;
 pub mod suggest;
 pub mod sync;
 pub mod view;

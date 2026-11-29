@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Smoke-test a packaged macOS DMG the way a user gets it (CI, after packaging).
+#   macos-smoke.sh <path/to.dmg>
+# 1. mount the DMG, copy the app to a temp folder
+# 2. static checks: every dependency inside the bundle, every signature valid
+# 3. launch the real binary headless (--self-check) with DYLD_PRINT_LIBRARIES=1:
+#    FFmpeg + ONNX Runtime + GPU must load, libraries must come from the bundle
+# 4. add the quarantine attribute a browser download gets, show what
+#    Gatekeeper says, and launch again
+set -euo pipefail
+dmg="$1"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+work="$(mktemp -d)"
+mnt="$work/mnt"
+mkdir -p "$mnt"
+hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+ditto "$mnt/Panorama Studio.app" "$work/Panorama Studio.app"
+hdiutil detach "$mnt" >/dev/null
+app="$work/Panorama Studio.app"
+bin="$app/Contents/MacOS/panorama-studio"
+
+echo "== static checks"
+python3 "$root/scripts/macho-deps.py" "$app"
+python3 "$root/scripts/macho-sigcheck.py" "$app" --strict | tail -3
+codesign --verify --strict --verbose=2 "$app"
+
+echo "== launch (headless self-check)"
+set +e
+DYLD_PRINT_LIBRARIES=1 "$bin" --self-check "$work/report.txt" >"$work/stdout.txt" 2>"$work/dyld.txt"
+code=$?
+set -e
+cat "$work/report.txt" 2>/dev/null || cat "$work/stdout.txt"
+echo "-- libraries loaded from the bundle:"
+grep -c "Panorama Studio.app" "$work/dyld.txt" || true
+echo "-- libraries loaded from outside /System, /usr/lib and the bundle (must be none):"
+outside=$(grep -E "^dyld(\[[0-9]+\])?: <" "$work/dyld.txt" | grep -v -E "/System/|/usr/lib/|Panorama Studio.app" || true)
+echo "${outside:-none}"
+if [ "$code" -ne 0 ]; then
+  echo "::error::self-check failed (exit $code)"
+  tail -30 "$work/dyld.txt"
+  exit 1
+fi
+if [ -n "$outside" ]; then
+  echo "::error::the app loaded libraries from outside its bundle"
+  exit 1
+fi
+
+echo "== as downloaded (quarantine attribute)"
+xattr -r -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$app"
+spctl --assess --type execute -vv "$app" 2>&1 || true
+set +e
+"$bin" --self-check "$work/report2.txt" >/dev/null 2>&1
+code2=$?
+set -e
+if [ "$code2" -eq 0 ]; then
+  echo "quarantined launch: OK"
+elif [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  echo "::error::quarantined launch failed (exit $code2) although the app is Developer ID signed"
+  exit 1
+else
+  echo "::warning::quarantined launch exit $code2 - expected for an unsigned app: users must allow it once (right-click > Open, or System Settings > Privacy & Security > Open Anyway). See docs/INSTALL.md."
+fi
+rm -rf "$work"
+echo "macOS smoke test passed"
