@@ -18,20 +18,35 @@ pub fn resource_dirs(exe: &Path) -> Vec<PathBuf> {
 
 /// Run the checks. Returns (ok, report). The GPU is reported but only
 /// required when `require_gpu` is set (CI's macOS VMs have no Metal GPU).
+/// Add a line to the report and print it at once (CI sees how far a hanging
+/// start got).
+macro_rules! say {
+    ($r:expr, $($a:tt)*) => {{
+        let line = format!($($a)*);
+        println!("{line}");
+        use std::io::Write as _;
+        let _ = std::io::stdout().flush();
+        $r.push_str(&line);
+        $r.push('
+');
+    }};
+}
+
 pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
     let mut r = String::new();
     let mut ok = true;
-    let _ = writeln!(r, "Panorama Studio {version} self-check");
-    let _ = writeln!(r, "os: {} {}", std::env::consts::OS, std::env::consts::ARCH);
-    let _ = writeln!(r, "exe: {}", exe.display());
+    say!(r, "Panorama Studio {version} self-check");
+    say!(r, "os: {} {}", std::env::consts::OS, std::env::consts::ARCH);
+    say!(r, "exe: {}", exe.display());
     let dirs = resource_dirs(exe);
     let find = |name: &str| dirs.iter().map(|d| d.join(name)).find(|p| p.is_file());
 
     // 1. FFmpeg libraries: linked into this binary, so getting here means dyld
     //    / Windows loaded them. Initialise them too.
     crate::reco_io::init();
-    let _ = writeln!(r, "ffmpeg libraries: loaded");
+    say!(r, "ffmpeg libraries: loaded");
 
+    println!("... checking the ffmpeg tools");
     // 2. Bundled ffmpeg / ffprobe tools.
     let exe_name = |n: &str| if cfg!(windows) { format!("{n}.exe") } else { n.to_string() };
     match find(&exe_name("ffmpeg")) {
@@ -42,25 +57,26 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
                 match crate::media::command(tool).arg("-version").output() {
                     Ok(o) if o.status.success() => {
                         let first = String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").to_string();
-                        let _ = writeln!(r, "{tool}: {first}");
+                        say!(r, "{tool}: {first}");
                     }
                     Ok(o) => {
                         ok = false;
-                        let _ = writeln!(r, "{tool}: FAILED (exit {:?}) {}", o.status.code(), String::from_utf8_lossy(&o.stderr).trim());
+                        say!(r, "{tool}: FAILED (exit {:?}) {}", o.status.code(), String::from_utf8_lossy(&o.stderr).trim());
                     }
                     Err(e) => {
                         ok = false;
-                        let _ = writeln!(r, "{tool}: FAILED to start: {e}");
+                        say!(r, "{tool}: FAILED to start: {e}");
                     }
                 }
             }
         }
         None => {
             ok = false;
-            let _ = writeln!(r, "ffmpeg tool: NOT FOUND next to the app");
+            say!(r, "ffmpeg tool: NOT FOUND next to the app");
         }
     }
 
+    println!("... checking ONNX Runtime");
     // 3. ONNX Runtime + AI model (Broadcast view).
     let ort_name = if cfg!(windows) {
         "onnxruntime.dll"
@@ -76,17 +92,18 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
             let d = crate::broadcast::ai_diagnostics(&model);
             if d.providers.is_empty() {
                 ok = false;
-                let _ = writeln!(r, "onnx runtime: FAILED ({})", d.provider_errors.join("; "));
+                say!(r, "onnx runtime: FAILED ({})", d.provider_errors.join("; "));
             } else {
-                let _ = writeln!(r, "onnx runtime: {} providers {:?}", lib.display(), d.providers);
+                say!(r, "onnx runtime: {} providers {:?}", lib.display(), d.providers);
             }
         }
         (lib, model) => {
             ok = false;
-            let _ = writeln!(r, "onnx runtime: MISSING (library {:?}, model {:?})", lib.is_some(), model.is_some());
+            say!(r, "onnx runtime: MISSING (library {:?}, model {:?})", lib.is_some(), model.is_some());
         }
     }
 
+    println!("... checking the graphics adapter");
     // 4. Graphics adapter (wgpu: Metal / DX12 / Vulkan).
     // In a thread with a time limit: on a virtual machine without a GPU the
     // driver can hang instead of failing.
@@ -97,15 +114,15 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
     let gpu = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap_or_else(|_| Err("no answer within 30 s".to_string()));
     match gpu {
         Ok(g) => {
-            let _ = writeln!(r, "gpu: {g}");
+            say!(r, "gpu: {g}");
         }
         Err(e) => {
-            let _ = writeln!(r, "gpu: {} ({e})", if require_gpu { "FAILED" } else { "not available here" });
+            say!(r, "gpu: {} ({e})", if require_gpu { "FAILED" } else { "not available here" });
             if require_gpu {
                 ok = false;
             }
         }
     }
-    let _ = writeln!(r, "result: {}", if ok { "OK" } else { "FAILED" });
+    say!(r, "result: {}", if ok { "OK" } else { "FAILED" });
     (ok, r)
 }

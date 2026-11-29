@@ -28,17 +28,19 @@ codesign --verify --strict --verbose=2 "$app"
 
 echo "== launch (headless self-check)"
 set +e
-DYLD_PRINT_LIBRARIES=1 limit 120 "$bin" --self-check "$work/report.txt" >"$work/stdout.txt" 2>"$work/dyld.txt"
+limit 120 /usr/bin/env DYLD_PRINT_LIBRARIES=1 "$bin" --self-check "$work/report.txt" >"$work/stdout.txt" 2>"$work/dyld.txt"
 code=$?
 set -e
 cat "$work/report.txt" 2>/dev/null || cat "$work/stdout.txt"
 echo "-- libraries loaded from the bundle:"
 grep -c "Panorama Studio.app" "$work/dyld.txt" || true
 echo "-- libraries loaded from outside /System, /usr/lib and the bundle (must be none):"
-outside=$(grep -E "^dyld(\[[0-9]+\])?: <" "$work/dyld.txt" | grep -v -E "/System/|/usr/lib/|Panorama Studio.app" || true)
+outside=$(grep -E "^dyld(\[[0-9]+\])?: <" "$work/dyld.txt" | grep -v -E "/System/|/usr/lib/|/usr/bin/env|Panorama Studio.app" || true)
 echo "${outside:-none}"
 if [ "$code" -ne 0 ]; then
-  echo "::error::self-check failed (exit $code)"
+  echo "::error::self-check failed (exit $code; 142 = killed after 120 s)"
+  echo "-- its output (the last line shows where it stopped):"
+  cat "$work/stdout.txt"
   tail -30 "$work/dyld.txt"
   exit 1
 fi
