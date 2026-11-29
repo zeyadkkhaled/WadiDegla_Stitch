@@ -26,6 +26,20 @@ python3 "$root/scripts/macho-deps.py" "$app"
 python3 "$root/scripts/macho-sigcheck.py" "$app" --strict | tail -3
 codesign --verify --strict --verbose=2 "$app"
 
+echo "== bundled ffmpeg tool"
+# Run it on its own first; if it doesn't answer in 20 s, show where it is stuck.
+"$app/Contents/Resources/ffmpeg" -hide_banner -version >"$work/ff.txt" 2>&1 &
+ffpid=$!
+for i in $(seq 1 40); do kill -0 $ffpid 2>/dev/null || break; sleep 0.5; done
+if kill -0 $ffpid 2>/dev/null; then
+  echo "::warning::bundled ffmpeg -version gave no answer in 20 s; stack sample:"
+  sample $ffpid 3 -mayDie 2>/dev/null | grep -E "^ *[0-9+!:| ]+ [0-9]+ " | head -60 || true
+  ps -o pid,stat,etime,command -p $ffpid || true
+  kill -9 $ffpid 2>/dev/null || true
+else
+  head -1 "$work/ff.txt"
+fi
+
 echo "== launch (headless self-check)"
 set +e
 limit 120 /usr/bin/env DYLD_PRINT_LIBRARIES=1 "$bin" --self-check "$work/report.txt" >"$work/stdout.txt" 2>"$work/dyld.txt"
