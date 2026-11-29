@@ -28,7 +28,7 @@ codesign --verify --strict --verbose=2 "$app"
 
 echo "== bundled ffmpeg tool"
 # Run it on its own first; if it doesn't answer in 20 s, show where it is stuck.
-"$app/Contents/Resources/ffmpeg" -hide_banner -version >"$work/ff.txt" 2>&1 &
+DYLD_FALLBACK_LIBRARY_PATH="$app/Contents/Frameworks" "$app/Contents/Resources/ffmpeg" -hide_banner -version >"$work/ff.txt" 2>&1 &
 ffpid=$!
 for i in $(seq 1 40); do kill -0 $ffpid 2>/dev/null || break; sleep 0.5; done
 if kill -0 $ffpid 2>/dev/null; then
@@ -36,6 +36,7 @@ if kill -0 $ffpid 2>/dev/null; then
   sample $ffpid 3 -mayDie 2>/dev/null | grep -E "^ *[0-9+!:| ]+ [0-9]+ " | head -60 || true
   ps -o pid,stat,etime,command -p $ffpid || true
   kill -9 $ffpid 2>/dev/null || true
+  echo "::error::the bundled ffmpeg hangs"; exit 1
 else
   head -1 "$work/ff.txt"
 fi
@@ -49,7 +50,7 @@ cat "$work/report.txt" 2>/dev/null || cat "$work/stdout.txt"
 echo "-- libraries loaded from the bundle:"
 grep -c "Panorama Studio.app" "$work/dyld.txt" || true
 echo "-- libraries loaded from outside /System, /usr/lib and the bundle (must be none):"
-outside=$(grep -E "^dyld(\[[0-9]+\])?: <" "$work/dyld.txt" | grep -v -E "/System/|/usr/lib/|/usr/bin/env|Panorama Studio.app" || true)
+outside=$(grep -E "^dyld(\[[0-9]+\])?: <" "$work/dyld.txt" | grep -v -E "/System/|/usr/lib/|/usr/bin/env|/bin/kill|Panorama Studio.app" || true)
 echo "${outside:-none}"
 if [ "$code" -ne 0 ]; then
   echo "::error::self-check failed (exit $code; 142 = killed after 120 s)"

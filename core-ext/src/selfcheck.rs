@@ -117,6 +117,10 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
                 say!(r, "onnx runtime: {} providers {:?}", lib.display(), d.providers);
             }
         }
+        (None, Some(_)) if cfg!(all(target_os = "macos", target_arch = "x86_64")) => {
+            // Microsoft ships no ONNX Runtime for Intel Macs (known since 0.2).
+            say!(r, "onnx runtime: not included in Intel Mac builds (Broadcast view unavailable)");
+        }
         (lib, model) => {
             ok = false;
             say!(r, "onnx runtime: MISSING (library {:?}, model {:?})", lib.is_some(), model.is_some());

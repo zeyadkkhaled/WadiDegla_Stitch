@@ -32,6 +32,20 @@ for b in "${bins[@]}"; do
   dylibbundler -of -b -x "$b" -d "$fw" -p @executable_path/../Frameworks/ \
     -s "$brew_prefix/lib" >/dev/null
 done
+# sdl2-compat (pulled in by libavdevice) loads libSDL3 by name at start-up and
+# shows a blocking error dialog when it can't: bundle SDL3 next to it (the app
+# points the tools at Contents/Frameworks, see media::command).
+if ls "$fw"/libSDL2*.dylib >/dev/null 2>&1; then
+  sdl3="$(brew --prefix sdl3 2>/dev/null)/lib/libSDL3.0.dylib"
+  if [ -f "$sdl3" ]; then
+    cp "$sdl3" "$fw/libSDL3.0.dylib"
+    chmod u+w "$fw/libSDL3.0.dylib"
+    install_name_tool -id "@executable_path/../Frameworks/libSDL3.0.dylib" "$fw/libSDL3.0.dylib"
+    dylibbundler -of -b -x "$fw/libSDL3.0.dylib" -d "$fw" -p @executable_path/../Frameworks/ -s "$brew_prefix/lib" >/dev/null
+  else
+    echo "::error::libSDL2 is bundled but libSDL3 was not found ($sdl3)"; exit 1
+  fi
+fi
 # Resources/ffmpeg resolves @executable_path to Resources/, whose ../Frameworks
 # is the same Contents/Frameworks folder, so one prefix works for all.
 

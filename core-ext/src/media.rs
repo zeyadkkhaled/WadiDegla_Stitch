@@ -60,7 +60,15 @@ pub fn export_tool_dir_to_path() {
 /// A `Command` for an FFmpeg tool with no console window on Windows.
 pub fn command(name: &str) -> Command {
     #[allow(unused_mut)]
-    let mut cmd = Command::new(tool_path(name));
+    let path = tool_path(name);
+    let mut cmd = Command::new(&path);
+    // macOS app bundle: the tools' libraries live in Contents/Frameworks. Some
+    // are loaded by name at run time (sdl2-compat loads libSDL3 that way); let
+    // them find the bundled copy instead of failing with an error dialog.
+    #[cfg(target_os = "macos")]
+    if let Some(fw) = std::path::Path::new(&path).parent().and_then(|d| d.parent()).map(|c| c.join("Frameworks")).filter(|f| f.is_dir()) {
+        cmd.env("DYLD_FALLBACK_LIBRARY_PATH", fw);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
