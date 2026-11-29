@@ -592,3 +592,12 @@ free, D: 63 GB free.
   Framing tour for the comparison numbers. Test copy with `PANO_TEST_DELAY_MS=15000` (test-only env var): the
   outline step showed the loading card, then highlighted the right element; all 8 steps' highlight boxes matched
   their elements. Screenshots: `docs/tour/v032/`.
+
+## Status at the end of this session
+- CI 0.3.2-rc.2: Windows passed; arm64 self-check passed (only the time-limit wrapper was flagged - fixed);
+  **Intel Mac self-check hangs** (killed after 120 s). The self-check now prints each stage as it runs so the next
+  CI log shows where. rc.3 could not start: GitHub Actions billing / spending limit (see QUESTIONS.md).
+- Part 4 (fixed-name downloads, updater files in the `updater` pre-release, download table, public README in
+  `docs/public-releases/`) is implemented in `scripts/publish-public.sh` / `release-body.py` but not yet run.
+- Exports of all looks checked on the short pair (Panini, Curved, Flat 32:9 -> 3840x1080, Flat 16:9 -> 1920x1080).
+  The full-match pair is not yet checked.

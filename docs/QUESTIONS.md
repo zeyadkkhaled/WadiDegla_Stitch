@@ -55,3 +55,11 @@ Each item: the question, the default chosen so work could continue.
 16. **Lens of the full-match left camera.** Its file was re-encoded with HandBrake (no metadata); Galaxy S23 Ultra and
     iPhone 11 main lenses fit equally well (49 %). If you know which phone filmed the left side, pick it once with
     "Change" in Venue setup.
+
+## v0.3.2 - GitHub Actions blocked by billing (2026-11-29)
+CI run 46255190764 (0.3.2-rc.3) was refused: "recent account payments have failed or your spending limit needs to
+be increased". The first test run's Intel Mac smoke test hung for ~3 h before it had a time limit, which likely used
+the private repo's macOS minutes (billed at 10x). **Needed from you:** raise the Actions spending limit (or fix the
+payment) under GitHub > Settings > Billing and plans. Alternative: make the build repo public (Actions are free for
+public repos). **Default until then:** nothing is published; v0.3.2 is committed and ready, and the release is one
+`git tag v0.3.2 && git push origin v0.3.2` away once a CI run (Intel step included) passes.
