@@ -3,6 +3,12 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
+## 0.3.5
+
+- **Mac: fixed "Filter not found (zscale)" when adding iPhone HDR videos.** HDR footage is now converted with the
+  same look as on Windows (BT.2390 tone-mapping, BT.709 output) on Apple-chip and Intel Macs.
+- If a computer can't convert HDR at all, the app now says so clearly instead of showing an FFmpeg error.
+
 ## 0.3.3
 
 - **No more dark wedges at the seam.** Every empty area is now filled, in the preview and in the export,

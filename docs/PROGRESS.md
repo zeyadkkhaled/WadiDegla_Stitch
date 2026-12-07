@@ -635,3 +635,22 @@ free, D: 63 GB free.
 - Match clock: new default mode "Time since the first phone started recording" (first frame = |sync offset| +
   trimmed start, no half cap, h:mm:ss past an hour); "Kick-off = 00:00" and "At this frame the clock reads..."
   kept. Older matches with a custom reading stay custom. Unit test for the offset maths.
+
+# v0.3.5 - macOS HDR tone-mapping, real-job CI
+- Cause: the Mac bundles Homebrew FFmpeg (no zscale) and libplacebo has no Vulkan there, so HDR prepare had no route.
+- Route chosen: the Windows libplacebo BT.2390 look baked into 3D LUTs (`lut3d` = built-in FFmpeg filter, no
+  extra library or licence). libplacebo's peak detection follows the 99.995th pct of max(R'G'B'), so LUTs are baked
+  per content peak (HLG 0.5-1.0, PQ 0.4-1.0; `scripts/make-hdr-lut.py`) and the app measures each clip's peak
+  (9 frames) and blends the two nearest. Option (a) rejected: no maintained zimg/libplacebo FFmpeg for both Mac
+  arches; (b) VideoToolbox has its own look; (c) a wgpu pass would mean a second prepare pipeline.
+- `media::tonemap_route()`: test-runs each route once, logs it (prepare notes, self-check line). Windows/Linux order
+  unchanged (libplacebo, zscale); macOS: libplacebo, LUT, zscale. None -> clear message, no FFmpeg error.
+  `PANO_TONEMAP` forces a route (tests).
+- Windows unchanged: v0.3.3 vs this build, short pair + synthetic HDR pair: identical view.json, stills SSIM 1.000,
+  dE 0.000. Filter strings for libplacebo/zscale are byte-identical.
+- LUT route vs Windows libplacebo (prepared HDR frame, synthetic pitch-like HLG clip, run on Windows):
+  dE 1.06, luma -0.74 %, saturation -0.46 % (old zscale fallback: dE 15, luma -10 %).
+- CI `scripts/ci_pipeline_test.py` on all 3 platforms with the bundled FFmpeg: synthetic HDR/SDR/mixed pairs ->
+  prepare, sync, calibrate, solve-view, 2 s export (SDR BT.709 check), Broadcast 2 s (Intel: clear refusal),
+  x264/x265 + VideoToolbox, filter/encoder inventory; macOS fails if outside dE 2 / luma 2 % / sat 3 %
+  vs `ci/hdr-reference.png` (Windows libplacebo). Local Windows run: PASS.

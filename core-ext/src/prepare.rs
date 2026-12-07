@@ -218,7 +218,16 @@ pub fn prepare_pair(
             .unwrap_or_else(|| "libx264".into()),
     };
 
-    let gpu_tonemap = (left[0].1.is_hdr() || right[0].1.is_hdr()) && media::has_libplacebo();
+    let any_hdr = left[0].1.is_hdr() || right[0].1.is_hdr();
+    let tonemap_route = if any_hdr {
+        let r = media::tonemap_route().ok_or_else(|| anyhow::anyhow!(media::NO_TONEMAP_MSG))?;
+        log::info!("HDR tone-map route: {}", r.name());
+        notes.push(format!("HDR tone-map route: {}", r.name()));
+        Some(r)
+    } else {
+        None
+    };
+    let gpu_tonemap = tonemap_route == Some(media::ToneMap::Libplacebo);
     let mut sides = Vec::new();
     for (name, files) in [("left", &left), ("right", &right)] {
         let first = &files[0].1;
@@ -272,7 +281,15 @@ pub fn prepare_pair(
                     ));
                 }
                 let tonemap = if first.is_hdr() {
-                    format!("{},", media::hdr_to_sdr_filter(gpu_tonemap))
+                    let route = tonemap_route.unwrap_or(media::ToneMap::Zscale);
+                    let peak = if route == media::ToneMap::Lut3d {
+                        let p = media::hdr_peak(&files[0].0, files[0].1.duration);
+                        notes.push(format!("{name}: HDR peak {p:.3} (tone-map LUT)"));
+                        p
+                    } else {
+                        1.0
+                    };
+                    format!("{},", media::hdr_to_sdr_filter_for(route, first.color_transfer.as_deref(), peak)?)
                 } else {
                     String::new()
                 };

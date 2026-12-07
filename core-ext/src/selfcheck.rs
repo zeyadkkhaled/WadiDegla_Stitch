@@ -96,6 +96,23 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
         }
     }
 
+    println!("... checking the HDR tone-map route");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::media::tonemap_route());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(90)) {
+        Ok(Some(t)) => say!(r, "hdr tone-map: {}", t.name()),
+        Ok(None) => {
+            ok = false;
+            say!(r, "hdr tone-map: FAILED (no route works: libplacebo, lut3d, zscale)");
+        }
+        Err(_) => {
+            ok = false;
+            say!(r, "hdr tone-map: FAILED (no answer within 90 s)");
+        }
+    }
+
     println!("... checking ONNX Runtime");
     // 3. ONNX Runtime + AI model (Broadcast view).
     let ort_name = if cfg!(windows) {

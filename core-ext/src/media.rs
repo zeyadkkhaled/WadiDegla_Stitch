@@ -670,6 +670,208 @@ pub fn hdr_to_sdr_filter(gpu: bool) -> &'static str {
     }
 }
 
+/// How HDR footage is tone-mapped to SDR BT.709.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToneMap {
+    /// libplacebo BT.2390 on the GPU (Windows default).
+    Libplacebo,
+    /// The Windows libplacebo BT.2390 look baked into a 3D LUT (`lut3d`, a
+    /// built-in FFmpeg filter): the macOS route, where libplacebo has no Vulkan.
+    Lut3d,
+    /// zimg + mobius on the CPU (fallback when there is no GPU).
+    Zscale,
+}
+
+impl ToneMap {
+    pub fn name(self) -> &'static str {
+        match self {
+            ToneMap::Libplacebo => "libplacebo BT.2390 (GPU)",
+            ToneMap::Lut3d => "BT.2390 3D LUT (lut3d, matches the Windows look)",
+            ToneMap::Zscale => "zscale + mobius (CPU)",
+        }
+    }
+}
+
+const LUT_N: usize = 33;
+// Windows libplacebo look, baked per content peak by scripts/make-hdr-lut.py.
+static LUTS_HLG: &[(f64, &[u8])] = &[
+    (0.5, include_bytes!("../assets/tonemap_hlg_p50.bin")),
+    (0.6, include_bytes!("../assets/tonemap_hlg_p60.bin")),
+    (0.7, include_bytes!("../assets/tonemap_hlg_p70.bin")),
+    (0.8, include_bytes!("../assets/tonemap_hlg_p80.bin")),
+    (0.9, include_bytes!("../assets/tonemap_hlg_p90.bin")),
+    (1.0, include_bytes!("../assets/tonemap_hlg_p100.bin")),
+];
+static LUTS_PQ: &[(f64, &[u8])] = &[
+    (0.4, include_bytes!("../assets/tonemap_pq_p40.bin")),
+    (0.5, include_bytes!("../assets/tonemap_pq_p50.bin")),
+    (0.6, include_bytes!("../assets/tonemap_pq_p60.bin")),
+    (0.7, include_bytes!("../assets/tonemap_pq_p70.bin")),
+    (0.8, include_bytes!("../assets/tonemap_pq_p80.bin")),
+    (0.9, include_bytes!("../assets/tonemap_pq_p90.bin")),
+    (1.0, include_bytes!("../assets/tonemap_pq_p100.bin")),
+];
+
+/// Filters the bundled ffmpeg has (`ffmpeg -filters`), read once.
+pub fn ffmpeg_filters() -> &'static std::collections::HashSet<String> {
+    static F: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        let out = command("ffmpeg").args(["-hide_banner", "-filters"]).stderr(Stdio::null()).output();
+        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        text.lines()
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                let flags = it.next()?;
+                let name = it.next()?;
+                (flags.len() <= 3 && it.next().is_some_and(|io| io.contains("->"))).then(|| name.to_string())
+            })
+            .collect()
+    })
+}
+
+/// Does `ffmpeg` actually run this filter chain on a tiny HDR test frame?
+fn tonemap_runs(route: ToneMap) -> bool {
+    let Ok(vf) = hdr_to_sdr_filter_for(route, Some("arib-std-b67"), 1.0) else { return false };
+    let mut c = command("ffmpeg");
+    c.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    if route == ToneMap::Libplacebo {
+        c.args(["-init_hw_device", "vulkan"]);
+    }
+    c.args([
+        "-f", "lavfi", "-i",
+        "testsrc2=size=256x144:duration=0.1,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc",
+        "-vf", &vf, "-f", "null", "-",
+    ]);
+    c.stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// The tone-map route for HDR footage, checked once (each candidate is test-run).
+/// Windows/Linux: libplacebo, else zscale (unchanged), else the LUT.
+/// macOS: libplacebo, else the LUT (same look as Windows), else zscale.
+/// `PANO_TONEMAP=libplacebo|lut3d|zscale` forces one (tests). None = no route works.
+pub fn tonemap_route() -> Option<ToneMap> {
+    static R: std::sync::OnceLock<Option<ToneMap>> = std::sync::OnceLock::new();
+    *R.get_or_init(|| {
+        let forced = std::env::var("PANO_TONEMAP").ok().and_then(|v| match v.as_str() {
+            "libplacebo" => Some(ToneMap::Libplacebo),
+            "lut3d" => Some(ToneMap::Lut3d),
+            "zscale" => Some(ToneMap::Zscale),
+            _ => None,
+        });
+        if let Some(f) = forced {
+            return Some(f);
+        }
+        if has_libplacebo() {
+            return Some(ToneMap::Libplacebo);
+        }
+        #[cfg(target_os = "macos")]
+        let order = [ToneMap::Lut3d, ToneMap::Zscale];
+        #[cfg(not(target_os = "macos"))]
+        let order = [ToneMap::Zscale, ToneMap::Lut3d];
+        let filters = ffmpeg_filters();
+        order.into_iter().find(|r| {
+            let need: &[&str] = match r {
+                ToneMap::Zscale => &["zscale", "tonemap"],
+                _ => &["lut3d", "scale"],
+            };
+            need.iter().all(|f| filters.contains(*f)) && tonemap_runs(*r)
+        })
+    })
+}
+
+/// Clear message when no tone-map route works.
+pub const NO_TONEMAP_MSG: &str = "This video is HDR (e.g. iPhone HDR), but this installation cannot convert HDR to normal video: none of the tone-map routes (GPU libplacebo, 3D LUT, zscale) works with the bundled FFmpeg. Turn off HDR on the phone (Settings > Camera > Record Video > HDR Video) or reinstall the app.";
+
+/// Peak of HDR footage as libplacebo's peak detection sees it: the ~99.995th
+/// percentile of max(R',G',B') (BT.2020 code values, 0..1), median over frames
+/// sampled across the video. Used to pick the LUT on the Lut3d route.
+pub fn hdr_peak(path: &Path, duration: f64) -> f64 {
+    let n = 9;
+    let mut peaks = Vec::new();
+    for i in 0..n {
+        let t = duration * (i as f64 + 0.5) / n as f64;
+        let out = command("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss", &format!("{t:.2}"), "-i"])
+            .arg(path)
+            .args([
+                "-frames:v", "1", "-vf",
+                "scale='min(1920,iw)':-2:in_color_matrix=bt2020:in_range=tv:flags=bicubic+full_chroma_int+accurate_rnd,format=rgb48le",
+                "-f", "rawvideo", "-",
+            ])
+            .stderr(Stdio::null())
+            .output();
+        let Ok(out) = out else { continue };
+        let mut m: Vec<u16> = out
+            .stdout
+            .chunks_exact(6)
+            .map(|p| (0..3).map(|c| u16::from_le_bytes([p[2 * c], p[2 * c + 1]])).max().unwrap_or(0))
+            .collect();
+        if m.len() < 1000 {
+            continue;
+        }
+        let k = ((m.len() as f64) * 0.99995) as usize;
+        let k = k.min(m.len() - 1);
+        m.select_nth_unstable(k);
+        peaks.push(m[k] as f64 / 65535.0);
+    }
+    if peaks.is_empty() {
+        return 1.0;
+    }
+    peaks.sort_by(|a, b| a.total_cmp(b));
+    peaks[peaks.len() / 2]
+}
+
+/// Write the baked LUT for this transfer and content peak as a .cube file
+/// (blending the two nearest baked peaks) and return its path.
+fn lut_cube(trc: Option<&str>, peak: f64) -> Result<PathBuf> {
+    let (name, table) = match trc {
+        Some("smpte2084") => ("pq", LUTS_PQ),
+        _ => ("hlg", LUTS_HLG),
+    };
+    let peak = peak.clamp(table[0].0, table[table.len() - 1].0);
+    let i = table.iter().rposition(|(p, _)| *p <= peak).unwrap_or(0).min(table.len() - 2);
+    let (p0, a) = table[i];
+    let (p1, b) = table[i + 1];
+    let w = ((peak - p0) / (p1 - p0)).clamp(0.0, 1.0);
+    let dir = std::env::temp_dir().join("panorama-studio");
+    let tag = format!("{name}_{:03}", (peak * 1000.0).round() as u32);
+    let path = dir.join(format!("tonemap_{tag}_v3.cube"));
+    if path.is_file() {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(&dir)?;
+    let mut s = format!("TITLE \"Panorama Studio BT.2390 {tag}\"\nLUT_3D_SIZE {LUT_N}\n");
+    for (pa, pb) in a.chunks_exact(6).zip(b.chunks_exact(6)) {
+        let v = |px: &[u8], i: usize| u16::from_le_bytes([px[i], px[i + 1]]) as f64 / 65535.0;
+        let m = |i: usize| v(pa, i) * (1.0 - w) + v(pb, i) * w;
+        s.push_str(&format!("{:.6} {:.6} {:.6}\n", m(0), m(2), m(4)));
+    }
+    let tmp = dir.join(format!("tonemap_{tag}_v3.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, s)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
+/// Escape a path for an FFmpeg filter option value (inside single quotes).
+fn filter_path(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/").replace(':', "\\:").replace('\'', "")
+}
+
+/// Tone-map filter for a route and the source transfer (`arib-std-b67` / `smpte2084`).
+/// Libplacebo / Zscale give exactly the strings of [`hdr_to_sdr_filter`].
+/// `peak` (Lut3d only): content peak from [`hdr_peak`].
+pub fn hdr_to_sdr_filter_for(route: ToneMap, trc: Option<&str>, peak: f64) -> Result<String> {
+    Ok(match route {
+        ToneMap::Libplacebo => hdr_to_sdr_filter(true).to_string(),
+        ToneMap::Zscale => hdr_to_sdr_filter(false).to_string(),
+        ToneMap::Lut3d => format!(
+            "scale=in_color_matrix=bt2020:in_range=tv:flags=accurate_rnd+full_chroma_int,format=gbrp16le,lut3d=file='{}':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p,\
+             setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+            filter_path(&lut_cube(trc, peak)?)
+        ),
+    })
+}
+
 /// Free bytes on the volume that holds `path` (best effort).
 pub fn free_space_bytes(path: &Path) -> Option<u64> {
     let mut p = path.to_path_buf();

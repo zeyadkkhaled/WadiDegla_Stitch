@@ -245,6 +245,36 @@ jobs:
           Get-Content $rep
           if ($p.ExitCode -ne 0) { throw "self-check failed (exit $($p.ExitCode))" }
 
+      # A real job on synthetic footage (HDR, SDR, mixed size/fps) with the
+      # bundled FFmpeg: prepare -> sync -> calibrate -> 2 s export, Broadcast,
+      # encoders, filter inventory; macOS HDR colour vs the Windows reference.
+      # The release is blocked if this fails on any platform.
+      - name: Pipeline test on synthetic footage
+        timeout-minutes: 40
+        shell: bash
+        env:
+          RUSTFLAGS: ${{ runner.os == 'macOS' && '-C link-arg=-Wl,-rpath,@executable_path/../Frameworks' || '' }}
+        run: |
+          python3 -m pip install --quiet numpy 2>/dev/null || python -m pip install --quiet numpy
+          cargo build --release -p panorama-core --bin pano --target ${{ matrix.target }} --no-default-features --features load-dynamic
+          pano="$PWD/target/${{ matrix.target }}/release/pano"
+          args=(--work "$RUNNER_TEMP/pipeline" --model "$MODEL_PATH" --reference ci/hdr-reference.png)
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            dir="$RUNNER_TEMP/ps-install"
+            export PANO_FFMPEG_DIR="$dir" ORT_DYLIB_PATH="$dir/onnxruntime.dll"
+            py=python; pano="$pano.exe"; args+=(--broadcast run)
+          else
+            mnt="$RUNNER_TEMP/dmg"; mkdir -p "$mnt"
+            hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$(ls target/macos-out/*.dmg | head -1)" >/dev/null
+            app="$RUNNER_TEMP/Panorama Studio.app"; rm -rf "$app"; cp -R "$mnt/Panorama Studio.app" "$app"
+            hdiutil detach "$mnt" >/dev/null
+            export PANO_FFMPEG_DIR="$app/Contents/Resources" DYLD_FALLBACK_LIBRARY_PATH="$app/Contents/Frameworks"
+            py=python3; args+=(--enforce-color)
+            ort="$app/Contents/Resources/libonnxruntime.dylib"
+            if [ -f "$ort" ]; then export ORT_DYLIB_PATH="$ort"; args+=(--broadcast run); else args+=(--broadcast skip); fi
+          fi
+          "$py" scripts/ci_pipeline_test.py --pano "$pano" "${args[@]}"
+
       - name: Collect artifacts
         shell: bash
         run: |
