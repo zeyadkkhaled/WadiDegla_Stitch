@@ -636,7 +636,7 @@ free, D: 63 GB free.
   trimmed start, no half cap, h:mm:ss past an hour); "Kick-off = 00:00" and "At this frame the clock reads..."
   kept. Older matches with a custom reading stay custom. Unit test for the offset maths.
 
-# v0.3.5 - macOS HDR tone-mapping, real-job CI
+# v0.3.6 - macOS HDR tone-mapping, real-job CI
 - Cause: the Mac bundles Homebrew FFmpeg (no zscale) and libplacebo has no Vulkan there, so HDR prepare had no route.
 - Route chosen: the Windows libplacebo BT.2390 look baked into 3D LUTs (`lut3d` = built-in FFmpeg filter, no
   extra library or licence). libplacebo's peak detection follows the 99.995th pct of max(R'G'B'), so LUTs are baked
@@ -654,3 +654,4 @@ free, D: 63 GB free.
   prepare, sync, calibrate, solve-view, 2 s export (SDR BT.709 check), Broadcast 2 s (Intel: clear refusal),
   x264/x265 + VideoToolbox, filter/encoder inventory; macOS fails if outside dE 2 / luma 2 % / sat 3 %
   vs `ci/hdr-reference.png` (Windows libplacebo). Local Windows run: PASS.
+- v0.3.5 CI: Mac pipeline test failed before running (no numpy on Homebrew Python); fixed, released as v0.3.6.
