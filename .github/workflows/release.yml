@@ -255,7 +255,7 @@ jobs:
         env:
           RUSTFLAGS: ${{ runner.os == 'macOS' && '-C link-arg=-Wl,-rpath,@executable_path/../Frameworks' || '' }}
         run: |
-          python3 -m pip install --quiet numpy 2>/dev/null || python -m pip install --quiet numpy
+          if [ "$RUNNER_OS" = "Windows" ]; then python -m pip install --quiet numpy; else python3 -m pip install --quiet --user --break-system-packages numpy; fi
           cargo build --release -p panorama-core --bin pano --target ${{ matrix.target }} --no-default-features --features load-dynamic
           pano="$PWD/target/${{ matrix.target }}/release/pano"
           args=(--work "$RUNNER_TEMP/pipeline" --model "$MODEL_PATH" --reference ci/hdr-reference.png)
