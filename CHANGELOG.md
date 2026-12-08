@@ -3,7 +3,7 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
-## 0.3.6
+## 0.3.7
 
 - **Mac: fixed "Filter not found (zscale)" when adding iPhone HDR videos.** HDR footage is now converted with the
   same look as on Windows (BT.2390 tone-mapping, BT.709 output) on Apple-chip and Intel Macs.

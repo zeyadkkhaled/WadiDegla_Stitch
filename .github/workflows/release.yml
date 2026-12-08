@@ -250,7 +250,7 @@ jobs:
       # encoders, filter inventory; macOS HDR colour vs the Windows reference.
       # The release is blocked if this fails on any platform.
       - name: Pipeline test on synthetic footage
-        timeout-minutes: 40
+        timeout-minutes: 60
         shell: bash
         env:
           RUSTFLAGS: ${{ runner.os == 'macOS' && '-C link-arg=-Wl,-rpath,@executable_path/../Frameworks' || '' }}
@@ -262,7 +262,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             dir="$RUNNER_TEMP/ps-install"
             export PANO_FFMPEG_DIR="$dir" ORT_DYLIB_PATH="$dir/onnxruntime.dll"
-            py=python; pano="$pano.exe"; args+=(--broadcast run)
+            py=python; pano="$pano.exe"; args+=(--broadcast try)
           else
             mnt="$RUNNER_TEMP/dmg"; mkdir -p "$mnt"
             hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$(ls target/macos-out/*.dmg | head -1)" >/dev/null

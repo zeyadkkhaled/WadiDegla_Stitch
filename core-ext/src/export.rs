@@ -461,6 +461,15 @@ pub fn run_export(
         for p in &parts {
             let _ = std::fs::remove_file(p);
         }
+        // macOS: VideoToolbox decode can attach but deliver no frames (seen on
+        // virtual Macs). Retry once with software decode before giving up.
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("RECO_NO_HWACCEL").is_none() {
+            log::warn!("no frames with hardware decode; retrying with software decode");
+            // SAFETY: export runs before any other thread reads this variable.
+            unsafe { std::env::set_var("RECO_NO_HWACCEL", "1") };
+            return run_export(req, cancel, on_progress);
+        }
         bail!("Nothing to export: the chosen part is outside the time both phones recorded.");
     }
     if parts.len() > 1 {

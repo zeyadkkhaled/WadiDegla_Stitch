@@ -655,3 +655,4 @@ free, D: 63 GB free.
   x264/x265 + VideoToolbox, filter/encoder inventory; macOS fails if outside dE 2 / luma 2 % / sat 3 %
   vs `ci/hdr-reference.png` (Windows libplacebo). Local Windows run: PASS.
 - v0.3.5 CI: Mac pipeline test failed before running (no numpy on Homebrew Python); fixed, released as v0.3.6.
+- v0.3.6 CI: Mac exports gave 0 frames (VideoToolbox decode on the virtual Mac) -> Mac-only retry with software decode; Windows Broadcast on the GPU-less runner hung >30 min -> 10 min limit, warning there. Released as v0.3.7.

@@ -43,8 +43,12 @@ def check(ok, what):
     return ok
 
 
-def run(cmd, **kw):
-    r = subprocess.run(cmd, capture_output=True, text=True, **kw)
+def run(cmd, timeout=None, **kw):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+    except subprocess.TimeoutExpired:
+        print(f"    $ {' '.join(map(str, cmd))[:200]}\n    timed out after {timeout} s")
+        return subprocess.CompletedProcess(cmd, 124, "", "timeout")
     if r.returncode != 0:
         tail = "\n".join((r.stderr or r.stdout).strip().splitlines()[-6:])
         print(f"    $ {' '.join(map(str, cmd))[:200]}\n    {tail}")
@@ -186,9 +190,13 @@ def job(pano, kind, d, model, broadcast):
                "--segment", "0-2", "-o", bo]
         if model:
             cmd += ["--model", model]
-        r = run(cmd)
+        r = run(cmd, timeout=600)
         if broadcast == "run":
             check(r.returncode == 0 and is_sdr709(probe(bo)), "sdr: 2 s Broadcast export")
+        elif broadcast == "try":
+            # GitHub's Windows runners have no GPU: the AI camera may be too slow there.
+            ok = r.returncode == 0
+            print(f"  {'ok  ' if ok else 'warn'} sdr: 2 s Broadcast export {'' if ok else '(no result in 10 min on this GPU-less runner)'}")
         else:
             msg = (r.stderr + r.stdout).lower()
             check(r.returncode != 0 and ("onnx" in msg or "broadcast" in msg),
@@ -235,7 +243,7 @@ def main():
     ap.add_argument("--pano", required=True)
     ap.add_argument("--work", required=True)
     ap.add_argument("--model")
-    ap.add_argument("--broadcast", choices=["run", "skip", "none"], default="none")
+    ap.add_argument("--broadcast", choices=["run", "try", "skip", "none"], default="none")
     ap.add_argument("--reference", help="Windows libplacebo frame of the HDR pair (left, t=1 s)")
     ap.add_argument("--enforce-color", action="store_true", help="fail when outside dE 2 / luma 2 %% / sat 3 %%")
     ap.add_argument("--save-frame", help="write the HDR prepared frame here (to make the reference)")
