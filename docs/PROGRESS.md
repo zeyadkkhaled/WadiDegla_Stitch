@@ -680,3 +680,4 @@ free, D: 63 GB free.
 - Sync: confidence < 0.2 with estimates > 1 min apart -> "may not be from the same match" + Back to Videos;
   confidence < 0.4 -> manual check banner + confirm checkbox. Footage note for compressed copies (name, sRGB
   tag, < 0.05 bit/pixel). Local: 46 unit tests + pipeline test PASS, Windows installer built.
+- v0.3.8-beta.1 CI: Intel Mac job failed after 2 h (Homebrew dropped Intel bottles; brew upgraded deps from source). Fix: runner's brew snapshot, no upgrades, 40 min limit; released as v0.3.8-beta.2.
