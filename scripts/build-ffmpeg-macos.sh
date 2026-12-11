@@ -16,17 +16,28 @@ src="$(mktemp -d)"
 mkdir -p "$prefix"
 export PATH="$prefix/bin:$PATH" PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 
+# Download the first URL that works (each tried with retries) to stdout.
+fetch() {
+  for u in "$@"; do
+    curl -sSfL --retry 4 --retry-all-errors --retry-delay 5 --connect-timeout 20 "$u" && return 0
+    echo "download failed: $u" >&2
+  done
+  return 1
+}
+
 cd "$src"
 echo "== nasm $NASM_VERSION"
-curl -sSfL "https://www.nasm.us/pub/nasm/releasebuilds/$NASM_VERSION/nasm-$NASM_VERSION.tar.xz" | tar xJ
+# www.nasm.us is often unreachable from CI: fall back to Debian's copy of the same tarball.
+fetch "https://www.nasm.us/pub/nasm/releasebuilds/$NASM_VERSION/nasm-$NASM_VERSION.tar.xz" \
+      "https://deb.debian.org/debian/pool/main/n/nasm/nasm_$NASM_VERSION.orig.tar.xz" | tar xJ
 (cd "nasm-$NASM_VERSION" && ./configure --prefix="$prefix" >/dev/null && make -j"$jobs" >/dev/null && make install >/dev/null)
 
 echo "== x264 (stable)"
-curl -sSfL "https://code.videolan.org/videolan/x264/-/archive/stable/x264-stable.tar.bz2" | tar xj
+fetch "https://code.videolan.org/videolan/x264/-/archive/stable/x264-stable.tar.bz2" | tar xj
 (cd x264-stable && ./configure --prefix="$prefix" --enable-shared --disable-cli >/dev/null && make -j"$jobs" >/dev/null && make install >/dev/null)
 
 echo "== x265 $X265_VERSION"
-curl -sSfL "https://bitbucket.org/multicoreware/x265_git/downloads/x265_$X265_VERSION.tar.gz" | tar xz
+fetch "https://bitbucket.org/multicoreware/x265_git/downloads/x265_$X265_VERSION.tar.gz" | tar xz
 # CMake 4 refuses x265's `cmake_policy(SET CMP0025/CMP0054 OLD)`. With NEW, Apple's
 # compiler id is "AppleClang", so match on "Clang" for x265's compiler checks.
 sed -i '' -e 's/cmake_policy(SET CMP0025 OLD)/cmake_policy(SET CMP0025 NEW)/' -e 's/cmake_policy(SET CMP0054 OLD)/cmake_policy(SET CMP0054 NEW)/' \
@@ -36,7 +47,7 @@ sed -i '' -e 's/cmake_policy(SET CMP0025 OLD)/cmake_policy(SET CMP0025 NEW)/' -e
   && make -j"$jobs" >/dev/null && make install >/dev/null)
 
 echo "== FFmpeg $FFMPEG_VERSION"
-curl -sSfL "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" | tar xJ
+fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" "https://www.ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" | tar xJ
 cd "ffmpeg-$FFMPEG_VERSION"
 ./configure --prefix="$prefix" --install-name-dir="$prefix/lib" \
   --enable-shared --disable-static --enable-gpl --enable-version3 \
