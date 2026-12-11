@@ -249,14 +249,29 @@ def main():
     ap.add_argument("--save-frame", help="write the HDR prepared frame here (to make the reference)")
     ap.add_argument("--only", choices=["hdr", "sdr", "mixed"], action="append")
     a = ap.parse_args()
+    a.pano = os.path.abspath(a.pano)
     shutil.rmtree(a.work, ignore_errors=True)
     inventory()
     encoders_run()
+    print("== HDR tone-map routes validated by output (reference look + green/magenta check)")
+    tc = run([a.pano, "tonemap-check"], timeout=600)
+    print("\n".join("  " + l for l in (tc.stdout or "").splitlines() if not l.startswith("\x1b")))
+    check(tc.returncode == 0, "a tone-map route passes and corrupted frames are caught")
     hdr_prepared = None
     for kind in a.only or ["hdr", "sdr", "mixed"]:
         lp = job(a.pano, kind, os.path.join(a.work, kind), a.model, a.broadcast)
         if kind == "hdr":
             hdr_prepared = lp
+            # Re-prepare path: corrupt the chosen GPU route's output like the Intel Arc bug;
+            # prepare must notice and redo it with the next route.
+            pair = [os.path.join(a.work, kind, "src", f"{x}.mp4") for x in ("left", "right")]
+            route = next((l.split()[-1] for l in (tc.stdout or "").splitlines() if l.startswith("chosen-id:")), "")
+            if route and route != "lut3d" and all(os.path.isfile(x) for x in pair):
+                env = dict(os.environ, PANO_TEST_CORRUPT_PREPARE=route)
+                rr = run([a.pano, "prepare", "--left", pair[0], "--right", pair[1], "--work",
+                          os.path.join(a.work, "hdr-corrupt")], env=env)
+                check(rr.returncode == 0 and "prepared again" in (rr.stdout or ""),
+                      f"hdr: corrupted {route} output detected and re-prepared")
     if hdr_prepared and (a.reference or a.save_frame):
         print("== HDR colour vs the Windows reference (libplacebo BT.2390)")
         mine = frame_rgb(hdr_prepared)

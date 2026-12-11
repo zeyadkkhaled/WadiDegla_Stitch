@@ -1,5 +1,26 @@
 # How to publish an update
 
+## Workflow: dev → beta → stable (8 steps)
+
+`main` = what stable users have. All work happens on `dev`.
+
+1. Work and commit on `dev`; `git push origin dev`. CI (Actions → **Release**) builds Windows, macOS arm64 and
+   macOS Intel and runs the real-job tests. Nothing is published.
+2. Test installers: open that Actions run → **Artifacts** (bottom of the summary page) → `build-windows-x86_64`,
+   `build-macos-arm64`, `build-macos-x86_64` (zip with the installer; needs a GitHub login). These builds show
+   `0.3.8-dev+<sha>` in About, Settings, diagnostics and the log.
+3. Beta: add `## 0.3.8-beta.1` to `CHANGELOG.md` on `dev`, then `git tag v0.3.8-beta.1 && git push origin v0.3.8-beta.1`.
+   It is published to the releases repo as a **pre-release** and updates only `latest-beta.json`; stable users and
+   the permanent `/releases/latest/download/...` links don't see it.
+4. Testers switch to Beta: **Settings → Updates → Channel: Beta → Save**, then **Check now** →
+   **Install and restart**. (Back to Stable: choose Stable; they get the next stable release when it is newer.)
+5. Fix → push `dev` → tag `v0.3.8-beta.2`, ... until the testers are happy.
+6. Stable: add `## 0.3.8` to `CHANGELOG.md`, `git checkout main && git merge --ff-only dev && git push origin main`.
+7. `git tag v0.3.8 && git push origin v0.3.8` (from `main`): publishes as before - `latest.json`,
+   `latest-beta.json` and the permanent download links.
+8. Bump the version in `app/src-tauri/tauri.conf.json`, `app/package.json` and both `Cargo.toml` on `dev`
+   (e.g. `0.3.9`) so dev builds show the next version.
+
 ## Quick version (6 steps)
 
 1. Add a `## X.Y.Z` section at the top of `CHANGELOG.md` (these lines are the app's "What's new").

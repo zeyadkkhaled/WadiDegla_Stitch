@@ -17,6 +17,10 @@ export default function SettingsPage() {
   const [update, setUpdate] = useState<{ version: string | null; notes: string | null; date: string | null; available: boolean } | null>(null);
 
   useEffect(() => setS(settings), [settings]);
+  // This launch's automatic check (cached: no second request).
+  useEffect(() => {
+    if (settings?.check_updates) api.checkUpdate().catch(() => setMsg(t.settings.updateOffline));
+  }, [settings?.check_updates]);
   if (!s) return <Spinner />;
 
   const pickDir = async (key: "output_dir" | "library_dir") => {
@@ -124,11 +128,11 @@ export default function SettingsPage() {
             onClick={async () => {
               setMsg(null);
               try {
-                const u = await api.checkUpdate();
+                const u = await api.checkUpdate(true);
                 if (u.available) setUpdate(u);
                 else setMsg("You have the latest version.");
-              } catch (e) {
-                setError("Could not reach the update server: " + errText(e));
+              } catch {
+                setMsg(t.settings.updateOffline);
               }
             }}
           >

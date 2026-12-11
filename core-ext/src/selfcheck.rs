@@ -19,9 +19,16 @@ pub fn resource_dirs(exe: &Path) -> Vec<PathBuf> {
 /// Run the checks. Returns (ok, report). The GPU is reported but only
 /// required when `require_gpu` is set (CI's macOS VMs have no Metal GPU).
 /// Run a command with a time limit (a hanging tool must not hang the check).
-fn run_limited(cmd: &mut std::process::Command, secs: u64) -> std::io::Result<std::process::Output> {
+fn run_limited(
+    cmd: &mut std::process::Command,
+    secs: u64,
+) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
-    let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
     let id = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -31,10 +38,17 @@ fn run_limited(cmd: &mut std::process::Command, secs: u64) -> std::io::Result<st
         Ok(r) => r,
         Err(_) => {
             #[cfg(unix)]
-            let _ = std::process::Command::new("kill").args(["-9", &id.to_string()]).status();
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &id.to_string()])
+                .status();
             #[cfg(windows)]
-            let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &id.to_string()]).status();
-            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {secs} s")))
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/PID", &id.to_string()])
+                .status();
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("no answer within {secs} s"),
+            ))
         }
     }
 }
@@ -68,7 +82,13 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
 
     println!("... checking the ffmpeg tools");
     // 2. Bundled ffmpeg / ffprobe tools.
-    let exe_name = |n: &str| if cfg!(windows) { format!("{n}.exe") } else { n.to_string() };
+    let exe_name = |n: &str| {
+        if cfg!(windows) {
+            format!("{n}.exe")
+        } else {
+            n.to_string()
+        }
+    };
     match find(&exe_name("ffmpeg")) {
         Some(p) => {
             // SAFETY: single-threaded at this point.
@@ -76,12 +96,21 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
             for tool in ["ffmpeg", "ffprobe"] {
                 match run_limited(crate::media::command(tool).arg("-version"), 30) {
                     Ok(o) if o.status.success() => {
-                        let first = String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").to_string();
+                        let first = String::from_utf8_lossy(&o.stdout)
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .to_string();
                         say!(r, "{tool}: {first}");
                     }
                     Ok(o) => {
                         ok = false;
-                        say!(r, "{tool}: FAILED (exit {:?}) {}", o.status.code(), String::from_utf8_lossy(&o.stderr).trim());
+                        say!(
+                            r,
+                            "{tool}: FAILED (exit {:?}) {}",
+                            o.status.code(),
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        );
                     }
                     Err(e) => {
                         ok = false;
@@ -101,15 +130,23 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
     std::thread::spawn(move || {
         let _ = tx.send(crate::media::tonemap_route());
     });
-    match rx.recv_timeout(std::time::Duration::from_secs(90)) {
-        Ok(Some(t)) => say!(r, "hdr tone-map: {}", t.name()),
+    match rx.recv_timeout(std::time::Duration::from_secs(180)) {
+        Ok(Some(t)) => say!(
+            r,
+            "hdr tone-map: {} [{}]",
+            t.name(),
+            crate::tonemap_check::validated().summary()
+        ),
         Ok(None) => {
             ok = false;
-            say!(r, "hdr tone-map: FAILED (no route works: libplacebo, lut3d, zscale)");
+            say!(
+                r,
+                "hdr tone-map: FAILED (no route works: libplacebo, lut3d, zscale)"
+            );
         }
         Err(_) => {
             ok = false;
-            say!(r, "hdr tone-map: FAILED (no answer within 90 s)");
+            say!(r, "hdr tone-map: FAILED (no answer within 180 s)");
         }
     }
 
@@ -131,16 +168,29 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
                 ok = false;
                 say!(r, "onnx runtime: FAILED ({})", d.provider_errors.join("; "));
             } else {
-                say!(r, "onnx runtime: {} providers {:?}", lib.display(), d.providers);
+                say!(
+                    r,
+                    "onnx runtime: {} providers {:?}",
+                    lib.display(),
+                    d.providers
+                );
             }
         }
         (None, Some(_)) if cfg!(all(target_os = "macos", target_arch = "x86_64")) => {
             // Microsoft ships no ONNX Runtime for Intel Macs (known since 0.2).
-            say!(r, "onnx runtime: not included in Intel Mac builds (Broadcast view unavailable)");
+            say!(
+                r,
+                "onnx runtime: not included in Intel Mac builds (Broadcast view unavailable)"
+            );
         }
         (lib, model) => {
             ok = false;
-            say!(r, "onnx runtime: MISSING (library {:?}, model {:?})", lib.is_some(), model.is_some());
+            say!(
+                r,
+                "onnx runtime: MISSING (library {:?}, model {:?})",
+                lib.is_some(),
+                model.is_some()
+            );
         }
     }
 
@@ -150,15 +200,29 @@ pub fn run(exe: &Path, version: &str, require_gpu: bool) -> (bool, String) {
     // driver can hang instead of failing.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(crate::reco_core::gpu::GpuContext::new_blocking().map(|g| g.gpu_name().to_string()).map_err(|e| e.to_string()));
+        let _ = tx.send(
+            crate::reco_core::gpu::GpuContext::new_blocking()
+                .map(|g| g.gpu_name().to_string())
+                .map_err(|e| e.to_string()),
+        );
     });
-    let gpu = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap_or_else(|_| Err("no answer within 30 s".to_string()));
+    let gpu = rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap_or_else(|_| Err("no answer within 30 s".to_string()));
     match gpu {
         Ok(g) => {
             say!(r, "gpu: {g}");
         }
         Err(e) => {
-            say!(r, "gpu: {} ({e})", if require_gpu { "FAILED" } else { "not available here" });
+            say!(
+                r,
+                "gpu: {} ({e})",
+                if require_gpu {
+                    "FAILED"
+                } else {
+                    "not available here"
+                }
+            );
             if require_gpu {
                 ok = false;
             }

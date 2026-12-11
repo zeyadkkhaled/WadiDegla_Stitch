@@ -31,7 +31,11 @@ pub fn tool_path(name: &str) -> PathBuf {
     if let Ok(me) = std::env::current_exe()
         && let Some(dir) = me.parent()
     {
-        for cand in [dir.join(&exe), dir.join("ffmpeg").join(&exe), dir.join("resources").join(&exe)] {
+        for cand in [
+            dir.join(&exe),
+            dir.join("ffmpeg").join(&exe),
+            dir.join("resources").join(&exe),
+        ] {
             if cand.is_file() {
                 return cand;
             }
@@ -66,7 +70,12 @@ pub fn command(name: &str) -> Command {
     // are loaded by name at run time (sdl2-compat loads libSDL3 that way); let
     // them find the bundled copy instead of failing with an error dialog.
     #[cfg(target_os = "macos")]
-    if let Some(fw) = std::path::Path::new(&path).parent().and_then(|d| d.parent()).map(|c| c.join("Frameworks")).filter(|f| f.is_dir()) {
+    if let Some(fw) = std::path::Path::new(&path)
+        .parent()
+        .and_then(|d| d.parent())
+        .map(|c| c.join("Frameworks"))
+        .filter(|f| f.is_dir())
+    {
         cmd.env("DYLD_FALLBACK_LIBRARY_PATH", fw);
     }
     #[cfg(windows)]
@@ -126,8 +135,10 @@ impl VideoInfo {
     /// HDR video (HLG / PQ transfer or BT.2020 primaries) that must be
     /// tone-mapped to SDR before stitching.
     pub fn is_hdr(&self) -> bool {
-        matches!(self.color_transfer.as_deref(), Some("arib-std-b67" | "smpte2084"))
-            || self.color_primaries.as_deref() == Some("bt2020")
+        matches!(
+            self.color_transfer.as_deref(),
+            Some("arib-std-b67" | "smpte2084")
+        ) || self.color_primaries.as_deref() == Some("bt2020")
             || self.dolby_vision
     }
 
@@ -197,7 +208,14 @@ pub fn probe(path: &Path) -> Result<VideoInfo> {
         bail!("file not found: {}", path.display());
     }
     let out = command("ffprobe")
-        .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"])
+        .args([
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_streams",
+            "-show_format",
+        ])
         .arg(path)
         .output()
         .with_context(|| format!("could not run ffprobe ({})", tool_path("ffprobe").display()))?;
@@ -290,7 +308,8 @@ pub fn probe(path: &Path) -> Result<VideoInfo> {
         color_primaries: video.color_primaries.clone().filter(|v| v != "unknown"),
         pix_fmt: video.pix_fmt.clone(),
         dolby_vision,
-        focal_35mm: tag("com.apple.quicktime.camera.focal_length.35mm_equivalent").and_then(|v| v.trim().parse().ok()),
+        focal_35mm: tag("com.apple.quicktime.camera.focal_length.35mm_equivalent")
+            .and_then(|v| v.trim().parse().ok()),
     })
 }
 
@@ -307,7 +326,9 @@ pub fn run_ffmpeg(
     let mut cmd = command("ffmpeg");
     cmd.args(["-hide_banner", "-y", "-progress", "pipe:1", "-nostats"]);
     cmd.args(args);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     log::info!("ffmpeg {:?}", args);
     let mut child: Child = cmd
         .spawn()
@@ -393,8 +414,12 @@ pub fn decode_gray_proxy(
         "rawvideo",
         "-",
     ]);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().context("could not start ffmpeg for proxy decode")?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .context("could not start ffmpeg for proxy decode")?;
     let stderr = child.stderr.take().expect("stderr piped");
     let err_thread = std::thread::spawn(move || {
         let mut s = String::new();
@@ -445,8 +470,19 @@ pub fn extract_audio_pcm(
     if let Some(t) = max_secs {
         cmd.args(["-t", &format!("{t:.3}")]);
     }
-    cmd.args(["-vn", "-ac", "1", "-ar", &sample_rate.to_string(), "-f", "s16le", "-"]);
-    let out = cmd.output().context("could not run ffmpeg for audio extraction")?;
+    cmd.args([
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        &sample_rate.to_string(),
+        "-f",
+        "s16le",
+        "-",
+    ]);
+    let out = cmd
+        .output()
+        .context("could not run ffmpeg for audio extraction")?;
     if !out.status.success() {
         bail!(
             "audio extraction failed for {}: {}",
@@ -468,7 +504,14 @@ pub fn extract_audio_pcm(
 /// Grab one frame at `secs` as an RGB image scaled to `width` (keeps aspect).
 pub fn grab_frame(path: &Path, secs: f64, width: u32) -> Result<image::RgbImage> {
     let out = command("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss", &format!("{:.3}", secs.max(0.0))])
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-ss",
+            &format!("{:.3}", secs.max(0.0)),
+        ])
         .arg("-i")
         .arg(path)
         .args([
@@ -519,7 +562,21 @@ pub fn encoder_works(enc: &str) -> bool {
     }
     // Hardware encoders need a realistic size (NVENC rejects tiny frames).
     let ok = command("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=c=gray:size=1280x720:rate=30:duration=0.2", "-c:v", enc, "-f", "null", "-"])
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:size=1280x720:rate=30:duration=0.2",
+            "-c:v",
+            enc,
+            "-f",
+            "null",
+            "-",
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -550,7 +607,10 @@ pub fn encoder_candidates(prefix: &str) -> Vec<String> {
 pub fn available_output_codecs() -> Vec<(String, String, bool)> {
     let mut out = Vec::new();
     for prefix in ["hevc", "h264", "av1"] {
-        if let Some(e) = encoder_candidates(prefix).into_iter().find(|e| encoder_works(e)) {
+        if let Some(e) = encoder_candidates(prefix)
+            .into_iter()
+            .find(|e| encoder_works(e))
+        {
             out.push((prefix.to_string(), e.clone(), !e.starts_with("lib")));
         }
     }
@@ -566,23 +626,55 @@ pub fn output_encoder_args(prefix: &str, q: u8) -> Vec<String> {
         .unwrap_or_else(|| "libx264".into());
     let cq = format!("{:.0}", 40.0 - q as f64 * 0.28);
     let mut v: Vec<String> = match enc.as_str() {
-        e if e.ends_with("_nvenc") => ["-c:v", e, "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", &cq, "-b:v", "0", "-spatial-aq", "1"]
+        e if e.ends_with("_nvenc") => [
+            "-c:v",
+            e,
+            "-preset",
+            "p5",
+            "-tune",
+            "hq",
+            "-rc",
+            "vbr",
+            "-cq",
+            &cq,
+            "-b:v",
+            "0",
+            "-spatial-aq",
+            "1",
+        ]
+        .map(String::from)
+        .to_vec(),
+        e if e.ends_with("_qsv") => ["-c:v", e, "-global_quality", &cq]
             .map(String::from)
             .to_vec(),
-        e if e.ends_with("_qsv") => ["-c:v", e, "-global_quality", &cq].map(String::from).to_vec(),
-        e if e.ends_with("_amf") => ["-c:v", e, "-rc", "cqp", "-qp_i", &cq, "-qp_p", &cq].map(String::from).to_vec(),
+        e if e.ends_with("_amf") => ["-c:v", e, "-rc", "cqp", "-qp_i", &cq, "-qp_p", &cq]
+            .map(String::from)
+            .to_vec(),
         e if e.ends_with("_videotoolbox") => {
             let vt = format!("{:.0}", 40.0 + q as f64 * 0.35);
             ["-c:v", e, "-q:v", &vt].map(String::from).to_vec()
         }
-        e => ["-c:v", e, "-preset", "faster", "-crf", &cq].map(String::from).to_vec(),
+        e => ["-c:v", e, "-preset", "faster", "-crf", &cq]
+            .map(String::from)
+            .to_vec(),
     };
     if prefix == "hevc" {
         v.extend(["-tag:v", "hvc1"].map(String::from));
     }
     v.extend(
-        ["-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
-            .map(String::from),
+        [
+            "-pix_fmt",
+            "yuv420p",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
+        ]
+        .map(String::from),
     );
     v
 }
@@ -614,9 +706,26 @@ fn test_encoder(enc: &str) -> bool {
 /// Encoder arguments for a high-quality intermediate with the given encoder.
 pub fn intermediate_encoder_args(enc: &str) -> Vec<String> {
     let v: Vec<&str> = match enc {
-        "h264_nvenc" => vec!["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "18", "-b:v", "0", "-spatial-aq", "1"],
+        "h264_nvenc" => vec![
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p5",
+            "-tune",
+            "hq",
+            "-rc",
+            "vbr",
+            "-cq",
+            "18",
+            "-b:v",
+            "0",
+            "-spatial-aq",
+            "1",
+        ],
         "h264_qsv" => vec!["-c:v", "h264_qsv", "-global_quality", "17"],
-        "h264_amf" => vec!["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "16", "-qp_p", "18"],
+        "h264_amf" => vec![
+            "-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "16", "-qp_p", "18",
+        ],
         "h264_videotoolbox" => vec!["-c:v", "h264_videotoolbox", "-q:v", "80"],
         _ => vec!["-c:v", "libx264", "-preset", "faster", "-crf", "16"],
     };
@@ -624,8 +733,16 @@ pub fn intermediate_encoder_args(enc: &str) -> Vec<String> {
     // SDR BT.709 limited range, tagged so every player shows it correctly.
     out.extend(
         [
-            "-pix_fmt", "yuv420p", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-            "-color_range", "tv",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
         ]
         .map(String::from),
     );
@@ -675,6 +792,9 @@ pub fn hdr_to_sdr_filter(gpu: bool) -> &'static str {
 pub enum ToneMap {
     /// libplacebo BT.2390 on the GPU (Windows default).
     Libplacebo,
+    /// The same libplacebo filter, but fed by software decoding (`-hwaccel none`):
+    /// for GPUs where the D3D11/QSV -> Vulkan hand-over corrupts colours (Intel Arc).
+    LibplaceboSw,
     /// The Windows libplacebo BT.2390 look baked into a 3D LUT (`lut3d`, a
     /// built-in FFmpeg filter): the macOS route, where libplacebo has no Vulkan.
     Lut3d,
@@ -686,8 +806,53 @@ impl ToneMap {
     pub fn name(self) -> &'static str {
         match self {
             ToneMap::Libplacebo => "libplacebo BT.2390 (GPU)",
+            ToneMap::LibplaceboSw => "libplacebo BT.2390 (GPU, software decode)",
             ToneMap::Lut3d => "BT.2390 3D LUT (lut3d, matches the Windows look)",
             ToneMap::Zscale => "zscale + mobius (CPU)",
+        }
+    }
+
+    /// Short id (logs, `PANO_TONEMAP`, cache).
+    pub fn id(self) -> &'static str {
+        match self {
+            ToneMap::Libplacebo => "libplacebo",
+            ToneMap::LibplaceboSw => "libplacebo-sw",
+            ToneMap::Lut3d => "lut3d",
+            ToneMap::Zscale => "zscale",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<ToneMap> {
+        [
+            ToneMap::Libplacebo,
+            ToneMap::LibplaceboSw,
+            ToneMap::Lut3d,
+            ToneMap::Zscale,
+        ]
+        .into_iter()
+        .find(|r| r.id() == s)
+    }
+
+    /// Needs `-init_hw_device vulkan`.
+    pub fn uses_vulkan(self) -> bool {
+        matches!(self, ToneMap::Libplacebo | ToneMap::LibplaceboSw)
+    }
+
+    /// `-hwaccel` value for decoding the HDR source on this route.
+    pub fn hwaccel(self) -> &'static str {
+        if self == ToneMap::LibplaceboSw {
+            "none"
+        } else {
+            "auto"
+        }
+    }
+
+    /// Filters the route needs.
+    pub fn filters(self) -> &'static [&'static str] {
+        match self {
+            ToneMap::Libplacebo | ToneMap::LibplaceboSw => &["libplacebo"],
+            ToneMap::Lut3d => &["lut3d", "scale"],
+            ToneMap::Zscale => &["zscale", "tonemap"],
         }
     }
 }
@@ -716,67 +881,69 @@ static LUTS_PQ: &[(f64, &[u8])] = &[
 pub fn ffmpeg_filters() -> &'static std::collections::HashSet<String> {
     static F: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
     F.get_or_init(|| {
-        let out = command("ffmpeg").args(["-hide_banner", "-filters"]).stderr(Stdio::null()).output();
-        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let out = command("ffmpeg")
+            .args(["-hide_banner", "-filters"])
+            .stderr(Stdio::null())
+            .output();
+        let text = out
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
         text.lines()
             .filter_map(|l| {
                 let mut it = l.split_whitespace();
                 let flags = it.next()?;
                 let name = it.next()?;
-                (flags.len() <= 3 && it.next().is_some_and(|io| io.contains("->"))).then(|| name.to_string())
+                (flags.len() <= 3 && it.next().is_some_and(|io| io.contains("->")))
+                    .then(|| name.to_string())
             })
             .collect()
     })
 }
 
-/// Does `ffmpeg` actually run this filter chain on a tiny HDR test frame?
-fn tonemap_runs(route: ToneMap) -> bool {
-    let Ok(vf) = hdr_to_sdr_filter_for(route, Some("arib-std-b67"), 1.0) else { return false };
-    let mut c = command("ffmpeg");
-    c.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
-    if route == ToneMap::Libplacebo {
-        c.args(["-init_hw_device", "vulkan"]);
-    }
-    c.args([
-        "-f", "lavfi", "-i",
-        "testsrc2=size=256x144:duration=0.1,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc",
-        "-vf", &vf, "-f", "null", "-",
-    ]);
-    c.stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+/// Candidate routes in preference order.
+/// Windows/Linux: libplacebo, libplacebo with software decode, the LUT, zscale.
+/// macOS: libplacebo, the LUT (same look as Windows), zscale.
+pub fn tonemap_candidates() -> &'static [ToneMap] {
+    #[cfg(target_os = "macos")]
+    return &[ToneMap::Libplacebo, ToneMap::Lut3d, ToneMap::Zscale];
+    #[cfg(not(target_os = "macos"))]
+    return &[
+        ToneMap::Libplacebo,
+        ToneMap::LibplaceboSw,
+        ToneMap::Lut3d,
+        ToneMap::Zscale,
+    ];
 }
 
-/// The tone-map route for HDR footage, checked once (each candidate is test-run).
-/// Windows/Linux: libplacebo, else zscale (unchanged), else the LUT.
-/// macOS: libplacebo, else the LUT (same look as Windows), else zscale.
-/// `PANO_TONEMAP=libplacebo|lut3d|zscale` forces one (tests). None = no route works.
+static REJECTED: std::sync::Mutex<Vec<ToneMap>> = std::sync::Mutex::new(Vec::new());
+
+/// Mark a route as bad for the rest of this run (its prepared output looked wrong).
+pub fn reject_route(r: ToneMap) {
+    let mut v = REJECTED.lock().unwrap();
+    if !v.contains(&r) {
+        v.push(r);
+    }
+}
+
+/// The tone-map route for HDR footage: the first candidate whose output on a
+/// synthetic HDR clip matches the reference look (see [`crate::tonemap_check`];
+/// validated once per GPU/driver/FFmpeg and cached), minus routes rejected this run.
+/// `PANO_TONEMAP=libplacebo|libplacebo-sw|lut3d|zscale` forces one (tests). None = no route works.
 pub fn tonemap_route() -> Option<ToneMap> {
-    static R: std::sync::OnceLock<Option<ToneMap>> = std::sync::OnceLock::new();
-    *R.get_or_init(|| {
-        let forced = std::env::var("PANO_TONEMAP").ok().and_then(|v| match v.as_str() {
-            "libplacebo" => Some(ToneMap::Libplacebo),
-            "lut3d" => Some(ToneMap::Lut3d),
-            "zscale" => Some(ToneMap::Zscale),
-            _ => None,
-        });
-        if let Some(f) = forced {
-            return Some(f);
-        }
-        if has_libplacebo() {
-            return Some(ToneMap::Libplacebo);
-        }
-        #[cfg(target_os = "macos")]
-        let order = [ToneMap::Lut3d, ToneMap::Zscale];
-        #[cfg(not(target_os = "macos"))]
-        let order = [ToneMap::Zscale, ToneMap::Lut3d];
-        let filters = ffmpeg_filters();
-        order.into_iter().find(|r| {
-            let need: &[&str] = match r {
-                ToneMap::Zscale => &["zscale", "tonemap"],
-                _ => &["lut3d", "scale"],
-            };
-            need.iter().all(|f| filters.contains(*f)) && tonemap_runs(*r)
-        })
-    })
+    let rejected = REJECTED.lock().unwrap().clone();
+    if let Some(f) = std::env::var("PANO_TONEMAP")
+        .ok()
+        .and_then(|v| ToneMap::from_id(&v))
+        && !rejected.contains(&f)
+    {
+        return Some(f);
+    }
+    crate::tonemap_check::validated()
+        .scores
+        .iter()
+        .filter(|s| s.ok)
+        .filter_map(|s| ToneMap::from_id(&s.route))
+        .find(|r| !rejected.contains(r))
 }
 
 /// Clear message when no tone-map route works.
@@ -804,7 +971,12 @@ pub fn hdr_peak(path: &Path, duration: f64) -> f64 {
         let mut m: Vec<u16> = out
             .stdout
             .chunks_exact(6)
-            .map(|p| (0..3).map(|c| u16::from_le_bytes([p[2 * c], p[2 * c + 1]])).max().unwrap_or(0))
+            .map(|p| {
+                (0..3)
+                    .map(|c| u16::from_le_bytes([p[2 * c], p[2 * c + 1]]))
+                    .max()
+                    .unwrap_or(0)
+            })
             .collect();
         if m.len() < 1000 {
             continue;
@@ -829,7 +1001,11 @@ fn lut_cube(trc: Option<&str>, peak: f64) -> Result<PathBuf> {
         _ => ("hlg", LUTS_HLG),
     };
     let peak = peak.clamp(table[0].0, table[table.len() - 1].0);
-    let i = table.iter().rposition(|(p, _)| *p <= peak).unwrap_or(0).min(table.len() - 2);
+    let i = table
+        .iter()
+        .rposition(|(p, _)| *p <= peak)
+        .unwrap_or(0)
+        .min(table.len() - 2);
     let (p0, a) = table[i];
     let (p1, b) = table[i + 1];
     let w = ((peak - p0) / (p1 - p0)).clamp(0.0, 1.0);
@@ -854,7 +1030,10 @@ fn lut_cube(trc: Option<&str>, peak: f64) -> Result<PathBuf> {
 
 /// Escape a path for an FFmpeg filter option value (inside single quotes).
 fn filter_path(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/").replace(':', "\\:").replace('\'', "")
+    p.to_string_lossy()
+        .replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "")
 }
 
 /// Tone-map filter for a route and the source transfer (`arib-std-b67` / `smpte2084`).
@@ -862,7 +1041,7 @@ fn filter_path(p: &Path) -> String {
 /// `peak` (Lut3d only): content peak from [`hdr_peak`].
 pub fn hdr_to_sdr_filter_for(route: ToneMap, trc: Option<&str>, peak: f64) -> Result<String> {
     Ok(match route {
-        ToneMap::Libplacebo => hdr_to_sdr_filter(true).to_string(),
+        ToneMap::Libplacebo | ToneMap::LibplaceboSw => hdr_to_sdr_filter(true).to_string(),
         ToneMap::Zscale => hdr_to_sdr_filter(false).to_string(),
         ToneMap::Lut3d => format!(
             "scale=in_color_matrix=bt2020:in_range=tv:flags=accurate_rnd+full_chroma_int,format=gbrp16le,lut3d=file='{}':interp=tetrahedral,scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p,\
@@ -895,7 +1074,11 @@ fn fs_free(p: &Path) -> Option<u64> {
             free: *mut u64,
         ) -> i32;
     }
-    let wide: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = p
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     let (mut a, mut t, mut f) = (0u64, 0u64, 0u64);
     // SAFETY: valid NUL-terminated wide string and out-pointers.
     let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut a, &mut t, &mut f) };

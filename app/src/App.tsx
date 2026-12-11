@@ -18,7 +18,7 @@ import crest from "../assets/club-crest.png";
 import gazelle from "../assets/gazelle-gold-trim.png";
 import { t } from "./strings";
 import { useStore, type Route } from "./store";
-import { api, type CheckItem, type UpdateInfo } from "./api";
+import { api, errText, type CheckItem, type UpdateInfo } from "./api";
 import LibraryPage from "./pages/LibraryPage";
 import NewMatchPage from "./pages/NewMatchPage";
 import MatchPage from "./pages/MatchPage";
@@ -115,6 +115,12 @@ export default function App() {
   };
   const [problems, setProblems] = useState<CheckItem[]>([]);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  // macOS: app run from Downloads / the disk image (App Translocation) can't update.
+  const [moveApp, setMoveApp] = useState<{ needs_move: boolean; app_path: string | null } | null>(null);
+  const [moveFailed, setMoveFailed] = useState<string | null>(null);
+  useEffect(() => {
+    api.installLocation().then(setMoveApp).catch(() => {});
+  }, []);
   const active = jobs.filter(
     (j) => j.status === "running" || j.status === "queued",
   ).length;
@@ -254,6 +260,34 @@ export default function App() {
         <div className="mt-auto px-1 text-xs text-muted">{theme.tagline}</div>
       </aside>
       <main className="relative flex-1 overflow-auto">
+        {moveApp?.needs_move && (
+          <div className="m-4 rounded-lg border border-warn/40 bg-warn/10 p-4 text-sm">
+            <div className="flex items-center justify-between gap-4">
+              <span>{t.mac.moveTitle}</span>
+              <div className="flex shrink-0 gap-2">
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={() => api.moveToApplications().catch((e) => setMoveFailed(errText(e)))}
+                >
+                  {t.mac.moveButton}
+                </button>
+                <button className="btn btn-sm" onClick={() => setMoveApp(null)}>
+                  {t.mac.later}
+                </button>
+              </div>
+            </div>
+            {moveFailed && (
+              <div className="mt-3 text-muted">
+                <div className="mb-1">{t.mac.moveFailed} ({moveFailed})</div>
+                <ol className="list-decimal space-y-0.5 pl-5">
+                  {t.mac.steps.map((x) => (
+                    <li key={x}>{x}</li>
+                  ))}
+                </ol>
+              </div>
+            )}
+          </div>
+        )}
         {problems.length > 0 && (
           <div className="border-b border-warn/40 bg-warn/10 px-6 py-3 text-sm">
             {problems.map((p) => (

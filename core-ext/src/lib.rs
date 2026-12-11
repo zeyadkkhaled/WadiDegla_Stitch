@@ -24,8 +24,8 @@ pub mod export;
 pub mod frame;
 pub mod lens;
 pub mod lensdetect;
-pub mod pitch;
 pub mod media;
+pub mod pitch;
 pub mod prepare;
 pub mod preview;
 pub mod project;
@@ -33,6 +33,7 @@ pub mod report;
 pub mod selfcheck;
 pub mod suggest;
 pub mod sync;
+pub mod tonemap_check;
 pub mod view;
 
 /// Crate version (shown in the About box and diagnostics).

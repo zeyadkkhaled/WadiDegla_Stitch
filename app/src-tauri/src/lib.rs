@@ -53,8 +53,11 @@ pub fn friendly_error(e: &anyhow::Error) -> String {
         "The disk is full. Free some space or choose another output folder in Settings.".into()
     } else if s.contains("not found") && s.contains("file") {
         "A video file could not be found. Was it moved, renamed or on a disconnected drive?".into()
-    } else if s.contains("ffmpeg") && (s.contains("could not start") || s.contains("program not found")) {
-        "The video tools that come with the app are missing. Please reinstall Panorama Studio.".into()
+    } else if s.contains("ffmpeg")
+        && (s.contains("could not start") || s.contains("program not found"))
+    {
+        "The video tools that come with the app are missing. Please reinstall Panorama Studio."
+            .into()
     } else if s.contains("graphics card") || s.contains("gpu") || s.contains("adapter") {
         "The graphics card could not be used. Update the graphics driver and try again.".into()
     } else if s.contains("calibration failed") || s.contains("no frames") || s.contains("matches") {
@@ -106,11 +109,17 @@ struct AppInfo {
 #[tauri::command]
 fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
     AppInfo {
-        version: app.package_info().version.to_string(),
+        version: APP_VERSION.into(),
         engine_version: panorama_core::VERSION.into(),
         lens_profiles: lens::database_size(),
         log_dir: state.log_dir.display().to_string(),
-        library_dir: state.settings.lock().unwrap().library_dir.display().to_string(),
+        library_dir: state
+            .settings
+            .lock()
+            .unwrap()
+            .library_dir
+            .display()
+            .to_string(),
         source_url: "https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases".into(),
     }
 }
@@ -344,7 +353,11 @@ fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResu
                 &rep.cancel,
                 |p| {
                     // Left then right: give each side half of this phase.
-                    let base = if p.stage.contains("right") { 0.36 } else { 0.02 };
+                    let base = if p.stage.contains("right") {
+                        0.36
+                    } else {
+                        0.02
+                    };
                     rep.update(base + 0.34 * p.fraction, &p.stage, None, None)
                 },
             )?;
@@ -369,8 +382,14 @@ fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResu
             let sug = suggest::suggest(&pair.left.path, &pair.right.path, &tl, &rep.cancel)?;
             m.segments = match sug.half_time {
                 Some((a, b)) => vec![
-                    Segment { start: sug.start, end: a },
-                    Segment { start: b, end: sug.end },
+                    Segment {
+                        start: sug.start,
+                        end: a,
+                    },
+                    Segment {
+                        start: b,
+                        end: sug.end,
+                    },
                 ],
                 None => vec![Segment {
                     start: sug.start,
@@ -380,7 +399,9 @@ fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResu
             m.suggestion = Some(sug);
             // Thumbnail from the left camera, middle of the match.
             let thumb = lib.match_dir(&m.id).join("thumb.jpg");
-            if let Ok(img) = media::grab_frame(&pair.left.path, tl.to_left(tl.duration() / 2.0), 480) {
+            if let Ok(img) =
+                media::grab_frame(&pair.left.path, tl.to_left(tl.duration() / 2.0), 480)
+            {
                 let _ = img.save(&thumb);
                 m.thumbnail = Some(thumb);
             }
@@ -393,7 +414,11 @@ fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResu
 }
 
 #[tauri::command]
-fn set_sync_override(state: State<AppState>, id: String, frames: Option<i64>) -> CmdResult<MatchProject> {
+fn set_sync_override(
+    state: State<AppState>,
+    id: String,
+    frames: Option<i64>,
+) -> CmdResult<MatchProject> {
     let lib = state.library().map_err(err)?;
     let mut m = lib.load_match(&id).map_err(err)?;
     m.sync_override = frames;
@@ -433,13 +458,24 @@ struct CameraFrames {
 /// Test copies only: PANO_TEST_DELAY_MS slows the preview commands down so
 /// the guided tour's "wait for the preview" can be checked.
 async fn test_delay() {
-    if let Some(ms) = std::env::var("PANO_TEST_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
-        let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(std::time::Duration::from_millis(ms))).await;
+    if let Some(ms) = std::env::var("PANO_TEST_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            std::thread::sleep(std::time::Duration::from_millis(ms))
+        })
+        .await;
     }
 }
 
 #[tauri::command]
-async fn camera_frames(state: State<'_, AppState>, id: String, t: f64, width: u32) -> CmdResult<CameraFrames> {
+async fn camera_frames(
+    state: State<'_, AppState>,
+    id: String,
+    t: f64,
+    width: u32,
+) -> CmdResult<CameraFrames> {
     test_delay().await;
     let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
     if m.prepared_missing() {
@@ -455,7 +491,10 @@ async fn camera_frames(state: State<'_, AppState>, id: String, t: f64, width: u3
         size: (16, 16),
         outline: None,
     };
-    let (left, right) = state.preview.cameras(spec, t.clamp(0.0, tl.duration()), width).map_err(err)?;
+    let (left, right) = state
+        .preview
+        .cameras(spec, t.clamp(0.0, tl.duration()), width)
+        .map_err(err)?;
     Ok(CameraFrames {
         left,
         right,
@@ -488,17 +527,28 @@ struct PreviewReq {
 }
 
 /// Burn the score bug into a preview data URL.
-fn clock_on_data_url(url: &str, clock: &panorama_core::clock::ClockOptions, t: f64) -> anyhow::Result<String> {
+fn clock_on_data_url(
+    url: &str,
+    clock: &panorama_core::clock::ClockOptions,
+    t: f64,
+) -> anyhow::Result<String> {
     use base64::Engine;
     let b64 = url.split_once(',').map(|(_, b)| b).unwrap_or(url);
     let jpeg = base64::engine::general_purpose::STANDARD.decode(b64)?;
     let out = panorama_core::clock::overlay_jpeg(&jpeg, clock, t)?;
-    Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+    Ok(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(out)
+    ))
 }
 
 /// Save the match clock / score bug settings.
 #[tauri::command]
-fn save_clock(state: State<AppState>, id: String, clock: panorama_core::clock::ClockOptions) -> CmdResult<MatchProject> {
+fn save_clock(
+    state: State<AppState>,
+    id: String,
+    clock: panorama_core::clock::ClockOptions,
+) -> CmdResult<MatchProject> {
     let lib = state.library().map_err(err)?;
     let mut m = lib.load_match(&id).map_err(err)?;
     m.clock = Some(clock);
@@ -532,8 +582,13 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
         }
     };
     let mut venue = venue;
-    let cal = venue.effective_calibration().ok_or("The venue is not calibrated yet.")?;
-    let color = Some(panorama_core::frame::color_with(m.color_match, &venue.adjust));
+    let cal = venue
+        .effective_calibration()
+        .ok_or("The venue is not calibrated yet.")?;
+    let color = Some(panorama_core::frame::color_with(
+        m.color_match,
+        &venue.adjust,
+    ));
     let seam = venue.seam_offset;
     let w = req.width.max(320) & !3;
     let (pose, size) = if let Some(mut p) = req.pose {
@@ -554,7 +609,9 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
         .map_err(err)?
         .map_err(err)?;
         let (v, updated) = v;
-        if updated.full_pitch_views.len() != venue.full_pitch_views.len() || venue.view_for(3840, 1080) != Some(v) {
+        if updated.full_pitch_views.len() != venue.full_pitch_views.len()
+            || venue.view_for(3840, 1080) != Some(v)
+        {
             venue = updated;
             let _ = lib.save_venue(&venue);
         }
@@ -590,10 +647,17 @@ async fn stitched_frame(state: State<'_, AppState>, req: PreviewReq) -> CmdResul
         timeline: tl,
         calibration: Some(cal),
         size,
-        outline: if req.outline { venue.field_roi.clone() } else { None },
+        outline: if req.outline {
+            venue.field_roi.clone()
+        } else {
+            None
+        },
     };
     let t = req.t.map(|t| t.clamp(0.0, (tl.duration() - 0.1).max(0.0)));
-    let (mut image, t) = state.preview.stitched(spec, t, req.step, pose).map_err(err)?;
+    let (mut image, t) = state
+        .preview
+        .stitched(spec, t, req.step, pose)
+        .map_err(err)?;
     if let Some(c) = &req.clock {
         image = clock_on_data_url(&image, &m.clock_with_offset(c), t).map_err(err)?;
     }
@@ -689,16 +753,34 @@ struct CameraIds {
 async fn camera_ids(state: State<'_, AppState>, id: String) -> CmdResult<CameraIds> {
     let lib = state.library().map_err(err)?;
     let m = lib.load_match(&id).map_err(err)?;
-    let (w, h) = m.prepared.as_ref().map(|p| (p.target.width, p.target.height)).unwrap_or((1920, 1080));
+    let (w, h) = m
+        .prepared
+        .as_ref()
+        .map(|p| (p.target.width, p.target.height))
+        .unwrap_or((1920, 1080));
     tauri::async_runtime::spawn_blocking(move || {
-        let ident = |files: &Vec<PathBuf>| files.first().and_then(|p| panorama_core::lensdetect::identify(p).ok()).unwrap_or_default();
+        let ident = |files: &Vec<PathBuf>| {
+            files
+                .first()
+                .and_then(|p| panorama_core::lensdetect::identify(p).ok())
+                .unwrap_or_default()
+        };
         let (l, r) = (ident(&m.left_files), ident(&m.right_files));
         let preset = |c: &panorama_core::lensdetect::CameraId| {
             c.model.as_ref().and_then(|model| {
-                lens::preset_for_model(model, w, h).filter(|ch| ch.candidate.as_ref().is_some_and(|k| k.camera.to_lowercase().ends_with(&model.to_lowercase())))
+                lens::preset_for_model(model, w, h).filter(|ch| {
+                    ch.candidate
+                        .as_ref()
+                        .is_some_and(|k| k.camera.to_lowercase().ends_with(&model.to_lowercase()))
+                })
             })
         };
-        Ok(CameraIds { left_lens: preset(&l), right_lens: preset(&r), left: l, right: r })
+        Ok(CameraIds {
+            left_lens: preset(&l),
+            right_lens: preset(&r),
+            left: l,
+            right: r,
+        })
     })
     .await
     .map_err(err)?
@@ -734,74 +816,96 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
             // by calibration quality).
             let p0 = m.prepared.as_ref().expect("prepared");
             let manual_info = |c: &LensChoice| panorama_core::project::LensInfo {
-                summary: c.candidate.as_ref().map(|k| format!("{} (chosen by hand)", panorama_core::lensdetect::short_label(k))).unwrap_or_else(|| "custom profile (chosen by hand)".into()),
+                summary: c
+                    .candidate
+                    .as_ref()
+                    .map(|k| {
+                        format!(
+                            "{} (chosen by hand)",
+                            panorama_core::lensdetect::short_label(k)
+                        )
+                    })
+                    .unwrap_or_else(|| "custom profile (chosen by hand)".into()),
                 source: panorama_core::lensdetect::LensSource::Manual,
                 confidence: 1.0,
                 camera_model: None,
             };
-            let (left_lens, right_lens, lens_info) = if let (Some(a), Some(b)) = (&req.left_lens, &req.right_lens) {
-                (a.clone(), b.clone(), [manual_info(a), manual_info(b)])
-            } else {
-                rep.update(0.02, "Identifying the phones and lenses", None, None);
-                let (l3, r3) = (l.clone(), r.clone());
-                let (ss, se) = (tl.to_left(skip_start), skip_end);
-                let cancel = rep.cancel.clone();
-                let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams, rp: &panorama_core::reco_core::calibration::CameraParams, frames: usize| {
-                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        return None;
+            let (left_lens, right_lens, lens_info) =
+                if let (Some(a), Some(b)) = (&req.left_lens, &req.right_lens) {
+                    (a.clone(), b.clone(), [manual_info(a), manual_info(b)])
+                } else {
+                    rep.update(0.02, "Identifying the phones and lenses", None, None);
+                    let (l3, r3) = (l.clone(), r.clone());
+                    let (ss, se) = (tl.to_left(skip_start), skip_end);
+                    let cancel = rep.cancel.clone();
+                    let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams,
+                                   rp: &panorama_core::reco_core::calibration::CameraParams,
+                                   frames: usize| {
+                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            return None;
+                        }
+                        calibrate::calibrate(&calibrate::CalibrateRequest {
+                            left: l3.clone(),
+                            right: r3.clone(),
+                            left_lens: lp.clone(),
+                            right_lens: rp.clone(),
+                            sync_offset_frames: tl.offset_frames,
+                            num_frames: frames,
+                            skip_start_secs: ss,
+                            skip_end_secs: se,
+                            field_roi: None,
+                        })
+                        .ok()
+                        .map(|o| (o.confidence, o.total_matches, o.mean_error_px))
+                    };
+                    let rep2 = rep.clone();
+                    let mut steps = 0.0f64;
+                    let det = panorama_core::lensdetect::detect(
+                        &panorama_core::lensdetect::DetectInput {
+                            left_originals: &m.left_files,
+                            right_originals: &m.right_files,
+                            left: &l,
+                            right: &r,
+                            width: p0.target.width,
+                            height: p0.target.height,
+                            left_duration: p0.left.info.duration,
+                            right_duration: p0.right.info.duration,
+                        },
+                        &mut cal,
+                        |s| {
+                            steps += 1.0;
+                            rep2.update((0.02 + steps * 0.05).min(0.45), s, None, None);
+                        },
+                    )?;
+                    if rep.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        anyhow::bail!("cancelled");
                     }
-                    calibrate::calibrate(&calibrate::CalibrateRequest {
-                        left: l3.clone(),
-                        right: r3.clone(),
-                        left_lens: lp.clone(),
-                        right_lens: rp.clone(),
-                        sync_offset_frames: tl.offset_frames,
-                        num_frames: frames,
-                        skip_start_secs: ss,
-                        skip_end_secs: se,
-                        field_roi: None,
-                    })
-                    .ok()
-                    .map(|o| (o.confidence, o.total_matches, o.mean_error_px))
+                    for (side, d) in ["left", "right"].iter().zip(det.iter()) {
+                        log::info!("lens {side}: {} [{:?}]", d.summary(), d.camera.model);
+                    }
+                    let info = |d: &panorama_core::lensdetect::LensDetection| {
+                        panorama_core::project::LensInfo {
+                            summary: d.summary(),
+                            source: d.source,
+                            confidence: d.confidence,
+                            camera_model: d.camera.display(),
+                        }
+                    };
+                    let [dl, dr] = det;
+                    let a = req.left_lens.clone().unwrap_or_else(|| dl.choice.clone());
+                    let b = req.right_lens.clone().unwrap_or_else(|| dr.choice.clone());
+                    let il = if req.left_lens.is_some() {
+                        manual_info(&a)
+                    } else {
+                        info(&dl)
+                    };
+                    let ir = if req.right_lens.is_some() {
+                        manual_info(&b)
+                    } else {
+                        info(&dr)
+                    };
+                    (a, b, [il, ir])
                 };
-                let rep2 = rep.clone();
-                let mut steps = 0.0f64;
-                let det = panorama_core::lensdetect::detect(
-                    &panorama_core::lensdetect::DetectInput {
-                        left_originals: &m.left_files,
-                        right_originals: &m.right_files,
-                        left: &l,
-                        right: &r,
-                        width: p0.target.width,
-                        height: p0.target.height,
-                        left_duration: p0.left.info.duration,
-                        right_duration: p0.right.info.duration,
-                    },
-                    &mut cal,
-                    |s| {
-                        steps += 1.0;
-                        rep2.update((0.02 + steps * 0.05).min(0.45), s, None, None);
-                    },
-                )?;
-                if rep.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                    anyhow::bail!("cancelled");
-                }
-                for (side, d) in ["left", "right"].iter().zip(det.iter()) {
-                    log::info!("lens {side}: {} [{:?}]", d.summary(), d.camera.model);
-                }
-                let info = |d: &panorama_core::lensdetect::LensDetection| panorama_core::project::LensInfo {
-                    summary: d.summary(),
-                    source: d.source,
-                    confidence: d.confidence,
-                    camera_model: d.camera.display(),
-                };
-                let [dl, dr] = det;
-                let a = req.left_lens.clone().unwrap_or_else(|| dl.choice.clone());
-                let b = req.right_lens.clone().unwrap_or_else(|| dr.choice.clone());
-                let il = if req.left_lens.is_some() { manual_info(&a) } else { info(&dl) };
-                let ir = if req.right_lens.is_some() { manual_info(&b) } else { info(&dr) };
-                (a, b, [il, ir])
-            };
             rep.update(0.5, "Matching the two cameras", None, None);
             let mut req2 = calibrate::CalibrateRequest {
                 left: l.clone(),
@@ -817,7 +921,9 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
             let out = match calibrate::calibrate(&req2) {
                 Ok(o) => o,
                 Err(e) => {
-                    log::warn!("calibration in match window failed ({e:#}); retrying over whole video");
+                    log::warn!(
+                        "calibration in match window failed ({e:#}); retrying over whole video"
+                    );
                     req2.skip_start_secs = 0.0;
                     req2.skip_end_secs = 0.0;
                     calibrate::calibrate(&req2)?
@@ -848,7 +954,10 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 }
             };
             let mut venue = Venue {
-                id: req.venue_id.clone().unwrap_or_else(|| slug(&req.venue_name)),
+                id: req
+                    .venue_id
+                    .clone()
+                    .unwrap_or_else(|| slug(&req.venue_name)),
                 name: req.venue_name.clone(),
                 left_lens: Some(left_lens.clone()),
                 right_lens: Some(right_lens.clone()),
@@ -888,7 +997,12 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
             }
             for (i, (w, h)) in [(3840u32, 1080u32), (1920, 1080)].into_iter().enumerate() {
                 venue.resolve_view(w, h)?;
-                rep.update(0.6 + 0.15 * (i + 1) as f64, "Finding the full-pitch view", None, None);
+                rep.update(
+                    0.6 + 0.15 * (i + 1) as f64,
+                    "Finding the full-pitch view",
+                    None,
+                    None,
+                );
             }
             rep.update(0.92, "Matching the cameras' colours", None, None);
             let color = panorama_core::color::compute(&out.calibration, &l, &r, &tl, a, b)
@@ -928,17 +1042,28 @@ async fn pitch_edges(state: State<'_, AppState>, id: String) -> CmdResult<[Vec<[
     pitch_detect_inner(state, id).await.map(|(_, e)| e)
 }
 
-async fn pitch_detect_inner(state: State<'_, AppState>, id: String) -> CmdResult<(FieldRoi, [Vec<[f64; 2]>; 2])> {
+async fn pitch_detect_inner(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<(FieldRoi, [Vec<[f64; 2]>; 2])> {
     let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
     if m.prepared_missing() {
         return Err(WORK_GONE.into());
     }
     let (tl, l, r) = timeline_of(&m).map_err(err)?;
-    let (a, b) = m.suggestion.as_ref().map(|s| (s.start, s.end)).unwrap_or((0.0, tl.duration()));
-    tauri::async_runtime::spawn_blocking(move || panorama_core::pitch::detect_with_edges(&l, &r, &tl, a, b))
-        .await
-        .map_err(err)?
-        .map_err(|e| format!("Could not find the pitch automatically ({e:#}). Please draw the outline by hand."))
+    let (a, b) = m
+        .suggestion
+        .as_ref()
+        .map(|s| (s.start, s.end))
+        .unwrap_or((0.0, tl.duration()));
+    tauri::async_runtime::spawn_blocking(move || {
+        panorama_core::pitch::detect_with_edges(&l, &r, &tl, a, b)
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| {
+        format!("Could not find the pitch automatically ({e:#}). Please draw the outline by hand.")
+    })
 }
 
 /// Render size for a full-pitch export of `w`x`h`: the picture's own shape
@@ -1011,17 +1136,32 @@ struct FramingGeometry {
 
 /// Geometry for the framing overview (outline, centre, warnings).
 #[tauri::command]
-async fn framing_geometry(state: State<'_, AppState>, venue_id: String) -> CmdResult<FramingGeometry> {
+async fn framing_geometry(
+    state: State<'_, AppState>,
+    venue_id: String,
+) -> CmdResult<FramingGeometry> {
     let lib = state.library().map_err(err)?;
     let mut v = lib.load_venue(&venue_id).map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let cal = v.effective_calibration().ok_or("The venue is not calibrated yet.")?;
+        let cal = v
+            .effective_calibration()
+            .ok_or("The venue is not calibrated yet.")?;
         let centre = panorama_core::frame::centre_yaw(&cal);
-        let roi = v.field_roi.clone().unwrap_or(FieldRoi { left: Vec::new(), right: Vec::new() });
+        let roi = v.field_roi.clone().unwrap_or(FieldRoi {
+            left: Vec::new(),
+            right: Vec::new(),
+        });
         let view = v.resolve_view(3840, 1080).map_err(err)?;
         let outside = match (&view.frame, roi.left.len() >= 3 && roi.right.len() >= 3) {
             (Some(f), true) => panorama_core::frame::outline_outside(&cal, &roi, f),
-            (None, true) if !view.cylindrical => panorama_core::frame::outline_outside_flat(&cal, &roi, view.yaw, view.pitch, view.fov, view.aspect),
+            (None, true) if !view.cylindrical => panorama_core::frame::outline_outside_flat(
+                &cal,
+                &roi,
+                view.yaw,
+                view.pitch,
+                view.fov,
+                view.aspect,
+            ),
             _ => 0.0,
         };
         Ok(FramingGeometry {
@@ -1037,7 +1177,10 @@ async fn framing_geometry(state: State<'_, AppState>, venue_id: String) -> CmdRe
 
 /// Fit-pitch frame for each projection, scored (for the comparison strip).
 #[tauri::command]
-async fn projection_options(state: State<'_, AppState>, venue_id: String) -> CmdResult<Vec<panorama_core::frame::ProjectionOption>> {
+async fn projection_options(
+    state: State<'_, AppState>,
+    venue_id: String,
+) -> CmdResult<Vec<panorama_core::frame::ProjectionOption>> {
     test_delay().await;
     let lib = state.library().map_err(err)?;
     let v = lib.load_venue(&venue_id).map_err(err)?;
@@ -1045,7 +1188,11 @@ async fn projection_options(state: State<'_, AppState>, venue_id: String) -> Cmd
         if v.effective_calibration().is_none() {
             return Err("The venue is not calibrated yet.".to_string());
         }
-        if !v.field_roi.as_ref().is_some_and(|r| r.left.len() >= 3 && r.right.len() >= 3) {
+        if !v
+            .field_roi
+            .as_ref()
+            .is_some_and(|r| r.left.len() >= 3 && r.right.len() >= 3)
+        {
             return Err("Draw or find the field outline first.".to_string());
         }
         v.projection_options(3840, 1080).map_err(err)
@@ -1134,7 +1281,11 @@ async fn set_venue_framing(state: State<'_, AppState>, req: FramingReq) -> CmdRe
 }
 
 #[tauri::command]
-fn save_venue_roi(state: State<AppState>, venue_id: String, field_roi: Option<FieldRoi>) -> CmdResult<Venue> {
+fn save_venue_roi(
+    state: State<AppState>,
+    venue_id: String,
+    field_roi: Option<FieldRoi>,
+) -> CmdResult<Venue> {
     let lib = state.library().map_err(err)?;
     let mut v = lib.load_venue(&venue_id).map_err(err)?;
     v.field_roi = field_roi.clone();
@@ -1152,7 +1303,11 @@ fn save_venue_roi(state: State<AppState>, venue_id: String, field_roi: Option<Fi
 
 /// Thumbnails for the trim timeline (stitched full-pitch view when available).
 #[tauri::command]
-async fn timeline_thumbnails(state: State<'_, AppState>, id: String, count: u32) -> CmdResult<Vec<PreviewFrame>> {
+async fn timeline_thumbnails(
+    state: State<'_, AppState>,
+    id: String,
+    count: u32,
+) -> CmdResult<Vec<PreviewFrame>> {
     let mut out = Vec::new();
     let m = state.library().map_err(err)?.load_match(&id).map_err(err)?;
     if m.prepared_missing() {
@@ -1184,7 +1339,12 @@ async fn timeline_thumbnails(state: State<'_, AppState>, id: String, count: u32)
 }
 
 #[tauri::command]
-fn set_segments(state: State<AppState>, id: String, segments: Vec<Segment>, main_parts: Option<usize>) -> CmdResult<MatchProject> {
+fn set_segments(
+    state: State<AppState>,
+    id: String,
+    segments: Vec<Segment>,
+    main_parts: Option<usize>,
+) -> CmdResult<MatchProject> {
     let lib = state.library().map_err(err)?;
     let mut m = lib.load_match(&id).map_err(err)?;
     for s in &segments {
@@ -1253,11 +1413,23 @@ fn quality_of(s: &str) -> QualityPreset {
 }
 
 /// Re-create the prepared working videos when they were cleaned up.
-fn ensure_prepared(lib: &Library, mid: &str, encoder: Option<String>, rep: &jobs::Reporter) -> anyhow::Result<()> {
+/// `force`: prepare again even though the files exist ("Re-prepare videos",
+/// e.g. after wrong HDR colours). Sync, venue and trim are kept.
+fn ensure_prepared(
+    lib: &Library,
+    mid: &str,
+    encoder: Option<String>,
+    force: bool,
+    rep: &jobs::Reporter,
+) -> anyhow::Result<()> {
     let mut m = lib.load_match(mid)?;
-    if !m.prepared_missing() {
+    if !force && !m.prepared_missing() {
         return Ok(());
     }
+    log::info!(
+        "{} working files for match {mid}",
+        if force { "Re-preparing" } else { "Re-creating" }
+    );
     rep.update(0.0, "Re-creating working files", None, None);
     let pair = prepare::prepare_pair(
         &m.left_files,
@@ -1267,7 +1439,14 @@ fn ensure_prepared(lib: &Library, mid: &str, encoder: Option<String>, rep: &jobs
             encoder,
         },
         &rep.cancel,
-        |p| rep.update(0.0, &format!("Re-creating working files: {}", p.stage), None, None),
+        |p| {
+            rep.update(
+                0.0,
+                &format!("Re-creating working files: {}", p.stage),
+                None,
+                None,
+            )
+        },
     )?;
     m.prepared = Some(pair);
     m.updated = now();
@@ -1275,7 +1454,8 @@ fn ensure_prepared(lib: &Library, mid: &str, encoder: Option<String>, rep: &jobs
     Ok(())
 }
 
-static AI_DIAG: std::sync::OnceLock<panorama_core::broadcast::AiDiagnostics> = std::sync::OnceLock::new();
+static AI_DIAG: std::sync::OnceLock<panorama_core::broadcast::AiDiagnostics> =
+    std::sync::OnceLock::new();
 
 /// AI setup facts (model, execution providers). Probed once per run.
 fn ai_diag(app: &AppHandle, state: &AppState) -> Option<panorama_core::broadcast::AiDiagnostics> {
@@ -1284,7 +1464,10 @@ fn ai_diag(app: &AppHandle, state: &AppState) -> Option<panorama_core::broadcast
     }
     let m = model_path(app, state)?;
     let d = panorama_core::broadcast::ai_diagnostics(&m);
-    log::info!("AI diagnostics: {}", serde_json::to_string(&d).unwrap_or_default());
+    log::info!(
+        "AI diagnostics: {}",
+        serde_json::to_string(&d).unwrap_or_default()
+    );
     let _ = AI_DIAG.set(d.clone());
     Some(d)
 }
@@ -1307,14 +1490,20 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
     let (tl, l, r) = timeline_of(&m).map_err(err)?;
     let vid = m.venue_id.clone().ok_or("Set up the venue first.")?;
     let mut venue = lib.load_venue(&vid).map_err(err)?;
-    let mut cal = venue.calibration.clone().ok_or("The venue is not calibrated yet.")?;
+    let mut cal = venue
+        .calibration
+        .clone()
+        .ok_or("The venue is not calibrated yet.")?;
     cal.sync_offset = tl.offset_frames;
     if cal.field_roi.is_none() {
         cal.field_roi = venue.field_roi.clone();
     }
     let (out_dir, encoder) = {
         let s = state.settings.lock().unwrap();
-        (s.output_dir.clone(), (!s.encoder.is_empty()).then(|| s.encoder.clone()))
+        (
+            s.output_dir.clone(),
+            (!s.encoder.is_empty()).then(|| s.encoder.clone()),
+        )
     };
     let quality = quality_of(&opts.quality);
     let codec = out_codec(opts.codec.as_deref());
@@ -1340,7 +1529,11 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
     let base = sanitize_filename(&format!(
         "{} {}",
         m.date,
-        if m.home.is_empty() { m.name.clone() } else { format!("{} vs {}", m.home, m.away) }
+        if m.home.is_empty() {
+            m.name.clone()
+        } else {
+            format!("{} vs {}", m.home, m.away)
+        }
     ));
     let mut ids = Vec::new();
     let mut modes = Vec::new();
@@ -1354,20 +1547,46 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
         return Err("Choose at least one view to export.".into());
     }
     let groups: Vec<(String, Vec<Segment>)> = if opts.separate_clips && segments.len() > 1 {
-        segments.iter().enumerate().map(|(i, s)| (format!(" - clip {}", i + 1), vec![*s])).collect()
+        segments
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (format!(" - clip {}", i + 1), vec![*s]))
+            .collect()
     } else {
         vec![(String::new(), segments.clone())]
     };
-    let jobs_list: Vec<(ViewMode, String, Vec<Segment>)> =
-        modes.iter().flat_map(|m| groups.iter().map(move |(sfx, segs)| (*m, sfx.clone(), segs.clone()))).collect();
+    let jobs_list: Vec<(ViewMode, String, Vec<Segment>)> = modes
+        .iter()
+        .flat_map(|m| {
+            groups
+                .iter()
+                .map(move |(sfx, segs)| (*m, sfx.clone(), segs.clone()))
+        })
+        .collect();
     for (mode, clip_sfx, segments) in jobs_list {
-        let (w, h) = if mode == ViewMode::FullPitch { opts.full_size } else { opts.broadcast_size };
-        let label = if mode == ViewMode::FullPitch { "Full pitch" } else { "Broadcast" };
-        let suffix = if opts.preview_secs.is_some() { " (preview)" } else { "" };
+        let (w, h) = if mode == ViewMode::FullPitch {
+            opts.full_size
+        } else {
+            opts.broadcast_size
+        };
+        let label = if mode == ViewMode::FullPitch {
+            "Full pitch"
+        } else {
+            "Broadcast"
+        };
+        let suffix = if opts.preview_secs.is_some() {
+            " (preview)"
+        } else {
+            ""
+        };
         let output = unique_path(&out_dir.join(format!("{base} - {label}{clip_sfx}{suffix}.mp4")));
         // Letterbox 16:9: render the 32:9 view and pad. Flat (cropped) with its
         // own picture shape renders at that shape.
-        let (rw, rh, pad) = if mode == ViewMode::FullPitch { full_render_size(&venue, w, h) } else { (w, h, None) };
+        let (rw, rh, pad) = if mode == ViewMode::FullPitch {
+            full_render_size(&venue, w, h)
+        } else {
+            (w, h, None)
+        };
         let full_pitch = if mode == ViewMode::FullPitch {
             let v = venue.resolve_view(rw, rh).map_err(err)?;
             let _ = lib.save_venue(&venue);
@@ -1398,7 +1617,11 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
             quality_value: opts.quality_value,
             fps_out: opts.fps_out,
             audio: opts.audio,
-            clock: m.clock.as_ref().filter(|c| c.enabled).map(|c| m.clock_with_offset(c)),
+            clock: m
+                .clock
+                .as_ref()
+                .filter(|c| c.enabled)
+                .map(|c| m.clock_with_offset(c)),
             adjust: venue.adjust,
             seam_offset: venue.seam_offset,
             blend: venue.blend,
@@ -1409,7 +1632,12 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
         let mid = m.id.clone();
         let title = format!("{label}{clip_sfx} - {}", m.name);
         let label_s = label.to_string();
-        let mode_s = if mode == ViewMode::FullPitch { "full_pitch" } else { "broadcast" }.to_string();
+        let mode_s = if mode == ViewMode::FullPitch {
+            "full_pitch"
+        } else {
+            "broadcast"
+        }
+        .to_string();
         ids.push(state.queue.push(
             &app,
             &m.id,
@@ -1422,11 +1650,20 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
                 {
                     anyhow::bail!("No space left on the output drive (less than 2 GB free).");
                 }
-                ensure_prepared(&lib2, &mid, prep_encoder.clone(), &rep)?;
+                ensure_prepared(&lib2, &mid, prep_encoder.clone(), false, &rep)?;
                 let rep2 = rep.clone();
                 let res = export::run_export(&req, rep.cancel.clone(), move |p| {
-                    let frac = if p.frames_total > 0 { p.frames_done as f64 / p.frames_total as f64 } else { 0.0 };
-                    rep2.update(frac.min(0.995), &p.stage, Some(p.fps).filter(|f| *f > 0.0), Some(p.eta_secs).filter(|e| *e > 0.0));
+                    let frac = if p.frames_total > 0 {
+                        p.frames_done as f64 / p.frames_total as f64
+                    } else {
+                        0.0
+                    };
+                    rep2.update(
+                        frac.min(0.995),
+                        &p.stage,
+                        Some(p.fps).filter(|f| *f > 0.0),
+                        Some(p.eta_secs).filter(|e| *e > 0.0),
+                    );
                 })?;
                 rep.add_output(&res.output.display().to_string());
                 let mut m = lib2.load_match(&mid)?;
@@ -1454,7 +1691,9 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
                         result = lib2.clean_work(&mid);
                     }
                     match result {
-                        Ok(n) => log::info!("removed working files of {mid}: {:.1} GB", n as f64 / 1e9),
+                        Ok(n) => {
+                            log::info!("removed working files of {mid}: {:.1} GB", n as f64 / 1e9)
+                        }
                         Err(e) => log::warn!("could not remove working files of {mid}: {e}"),
                     }
                 }
@@ -1481,7 +1720,13 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
 
 fn sanitize_filename(s: &str) -> String {
     s.chars()
-        .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '-' } else { c })
+        .map(|c| {
+            if "<>:\"/\\|?*".contains(c) || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
         .collect::<String>()
         .trim()
         .to_string()
@@ -1491,8 +1736,14 @@ fn unique_path(p: &Path) -> PathBuf {
     if !p.exists() {
         return p.to_path_buf();
     }
-    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let ext = p.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let ext = p
+        .extension()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
     for i in 2.. {
         let c = p.with_file_name(format!("{stem} ({i}).{ext}"));
         if !c.exists() {
@@ -1550,7 +1801,11 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
         let out_dir = state.settings.lock().unwrap().output_dir.clone();
         let codec = out_codec(opts.codec.as_deref());
         let quality = quality_of(&opts.quality);
-        let mut total: f64 = if m.segments.is_empty() { tl.duration() } else { m.segments.iter().map(|s| s.end - s.start).sum() };
+        let mut total: f64 = if m.segments.is_empty() {
+            tl.duration()
+        } else {
+            m.segments.iter().map(|s| s.end - s.start).sum()
+        };
         if let Some(p) = opts.preview_secs {
             total = total.min(p * m.segments.len().max(1) as f64);
         }
@@ -1576,7 +1831,16 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
             let px = w as f64 * h as f64;
             let fallback = || {
                 // Measured HEVC Mbit/s at 3840x1080 (4.15 MP) by quality value (Part 4).
-                const TABLE: [(f64, f64); 8] = [(20.0, 2.6), (36.0, 5.1), (44.0, 8.2), (50.0, 10.1), (56.0, 13.2), (62.0, 17.2), (75.0, 26.3), (92.0, 42.2)];
+                const TABLE: [(f64, f64); 8] = [
+                    (20.0, 2.6),
+                    (36.0, 5.1),
+                    (44.0, 8.2),
+                    (50.0, 10.1),
+                    (56.0, 13.2),
+                    (62.0, 17.2),
+                    (75.0, 26.3),
+                    (92.0, 42.2),
+                ];
                 let q = (qv as f64).clamp(20.0, 92.0);
                 let i = TABLE.iter().position(|(x, _)| *x >= q).unwrap_or(7).max(1);
                 let ((x0, y0), (x1, y1)) = (TABLE[i - 1], TABLE[i]);
@@ -1587,15 +1851,23 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
                     export::OutCodec::Av1 => 0.8,
                 };
                 let mbps = per_mp * px / 1e6 * codec_f;
-                let fps = if mode == ViewMode::Broadcast { 28.0 } else { 60.0 };
+                let fps = if mode == ViewMode::Broadcast {
+                    28.0
+                } else {
+                    60.0
+                };
                 ((mbps * 1e6 / 8.0 * total) as u64, total * tl.fps / fps)
             };
             let (b, s) = if missing {
                 fallback()
             } else {
-                let seg0 = m.segments.first().copied().unwrap_or(Segment { start: 0.0, end: tl.duration() });
+                let seg0 = m.segments.first().copied().unwrap_or(Segment {
+                    start: 0.0,
+                    end: tl.duration(),
+                });
                 let start = seg0.start + ((seg0.end - seg0.start) / 2.0 - 5.0).max(0.0);
-                let test = std::env::temp_dir().join(format!("panorama-estimate-{}.mp4", std::process::id()));
+                let test = std::env::temp_dir()
+                    .join(format!("panorama-estimate-{}.mp4", std::process::id()));
                 let venue = m.venue_id.as_ref().and_then(|v| lib.load_venue(v).ok());
                 let (rw, rh) = match (&venue, mode) {
                     (Some(v), ViewMode::FullPitch) => {
@@ -1604,11 +1876,20 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
                     }
                     _ => (w, h),
                 };
-                let mut cal = venue.as_ref().and_then(|v| v.calibration.clone()).ok_or("The venue is not calibrated yet.")?;
+                let mut cal = venue
+                    .as_ref()
+                    .and_then(|v| v.calibration.clone())
+                    .ok_or("The venue is not calibrated yet.")?;
                 if cal.field_roi.is_none() {
                     cal.field_roi = venue.as_ref().and_then(|v| v.field_roi.clone());
                 }
-                let full_pitch = if mode == ViewMode::FullPitch { venue.as_ref().and_then(|v| v.clone().resolve_view(rw, rh).ok()) } else { None };
+                let full_pitch = if mode == ViewMode::FullPitch {
+                    venue
+                        .as_ref()
+                        .and_then(|v| v.clone().resolve_view(rw, rh).ok())
+                } else {
+                    None
+                };
                 let req = ExportRequest {
                     left: l.clone(),
                     right: r.clone(),
@@ -1619,7 +1900,10 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
                     height: rh,
                     quality,
                     encoder: None,
-                    segments: vec![Segment { start, end: start + 10.0 }],
+                    segments: vec![Segment {
+                        start,
+                        end: start + 10.0,
+                    }],
                     output: test.clone(),
                     full_pitch,
                     model: model_path(&app, &state),
@@ -1632,18 +1916,26 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
                     quality_value: opts.quality_value,
                     fps_out: None,
                     audio: opts.audio,
-                    clock: m.clock.as_ref().filter(|c| c.enabled).map(|c| m.clock_with_offset(c)),
+                    clock: m
+                        .clock
+                        .as_ref()
+                        .filter(|c| c.enabled)
+                        .map(|c| m.clock_with_offset(c)),
                     adjust: venue.as_ref().map(|v| v.adjust).unwrap_or_default(),
                     seam_offset: venue.as_ref().map(|v| v.seam_offset).unwrap_or(0.0),
                     blend: venue.as_ref().and_then(|v| v.blend),
                 };
                 let seen = Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let seen2 = seen.clone();
-                let run = export::run_export(&req, Arc::new(std::sync::atomic::AtomicBool::new(false)), move |p| {
-                    if p.fps > 0.0 {
-                        seen2.store(p.fps.to_bits(), std::sync::atomic::Ordering::Relaxed);
-                    }
-                });
+                let run = export::run_export(
+                    &req,
+                    Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    move |p| {
+                        if p.fps > 0.0 {
+                            seen2.store(p.fps.to_bits(), std::sync::atomic::Ordering::Relaxed);
+                        }
+                    },
+                );
                 let fps_seen = f64::from_bits(seen.load(std::sync::atomic::Ordering::Relaxed));
                 match run {
                     Ok(res) => {
@@ -1651,7 +1943,10 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
                         let per_sec = res.size_bytes as f64 / 10.0;
                         let fps = if fps_seen > 0.0 { fps_seen } else { res.fps };
                         let scale = (w as f64 * h as f64) / (rw as f64 * rh as f64);
-                        ((per_sec * total * scale.sqrt()) as u64, total * tl.fps / fps.max(1.0) + 10.0)
+                        (
+                            (per_sec * total * scale.sqrt()) as u64,
+                            total * tl.fps / fps.max(1.0) + 10.0,
+                        )
                     }
                     Err(e) => {
                         log::warn!("test encode failed, using the table: {e}");
@@ -1668,10 +1963,19 @@ async fn estimate_export(app: AppHandle, opts: ExportOpts) -> CmdResult<ExportEs
             secs += tl.duration() / 3.0;
         }
         // Letterbox / frame-rate passes need a second copy for a moment.
-        let temp_copy = opts.full_pitch && (opts.full_size.0 as f32 / opts.full_size.1 as f32) < 2.5 || opts.fps_out.is_some();
+        let temp_copy = opts.full_pitch
+            && (opts.full_size.0 as f32 / opts.full_size.1 as f32) < 2.5
+            || opts.fps_out.is_some();
         let disk_needed = bytes + if temp_copy { bytes } else { 0 };
         let free = media::free_space_bytes(&out_dir).unwrap_or(0);
-        Ok(ExportEstimate { bytes, secs, disk_needed, free, reprepare_bytes, measured })
+        Ok(ExportEstimate {
+            bytes,
+            secs,
+            disk_needed,
+            free,
+            reprepare_bytes,
+            measured,
+        })
     })
     .await
     .map_err(err)?
@@ -1692,14 +1996,21 @@ fn match_space(state: State<AppState>, id: String) -> CmdResult<MatchSpace> {
     let m = lib.load_match(&id).map_err(err)?;
     Ok(MatchSpace {
         work_bytes: lib.work_bytes(&id),
-        export_bytes: m.exports.iter().filter_map(|e| std::fs::metadata(&e.path).ok()).map(|md| md.len()).sum(),
+        export_bytes: m
+            .exports
+            .iter()
+            .filter_map(|e| std::fs::metadata(&e.path).ok())
+            .map(|md| md.len())
+            .sum(),
     })
 }
 
 /// Delete a match's working files (re-created automatically when needed).
 #[tauri::command]
 fn clean_match(state: State<AppState>, id: String) -> CmdResult<u64> {
-    if state.queue.list().iter().any(|j| j.match_id == id && matches!(j.status, jobs::Status::Queued | jobs::Status::Running)) {
+    if state.queue.list().iter().any(|j| {
+        j.match_id == id && matches!(j.status, jobs::Status::Queued | jobs::Status::Running)
+    }) {
         return Err("This match has jobs running. Wait for them to finish first.".into());
     }
     state.preview.close();
@@ -1708,7 +2019,16 @@ fn clean_match(state: State<AppState>, id: String) -> CmdResult<u64> {
 
 /// Re-create cleaned-up working files (for previews / trimming).
 #[tauri::command]
-fn start_reprepare(app: AppHandle, state: State<AppState>, id: String) -> CmdResult<u64> {
+fn start_reprepare(
+    app: AppHandle,
+    state: State<AppState>,
+    id: String,
+    force: Option<bool>,
+) -> CmdResult<u64> {
+    let force = force.unwrap_or(false);
+    if force {
+        state.preview.close();
+    }
     let lib = state.library().map_err(err)?;
     let m = lib.load_match(&id).map_err(err)?;
     let encoder = state.settings.lock().unwrap().encoder.clone();
@@ -1717,8 +2037,16 @@ fn start_reprepare(app: AppHandle, state: State<AppState>, id: String) -> CmdRes
         &app,
         &id,
         "prepare",
-        &format!("Re-creating working files - {}", m.name),
-        Box::new(move |rep| ensure_prepared(&lib, &m.id, encoder, &rep)),
+        &format!(
+            "{} - {}",
+            if force {
+                "Re-preparing videos"
+            } else {
+                "Re-creating working files"
+            },
+            m.name
+        ),
+        Box::new(move |rep| ensure_prepared(&lib, &m.id, encoder, force, &rep)),
     ))
 }
 
@@ -1734,15 +2062,27 @@ async fn footage_warnings(
     let m = id.as_ref().and_then(|i| lib.load_match(i).ok());
     let (left, right) = match &m {
         Some(m) if left.is_empty() => {
-            let probe = |files: &Vec<PathBuf>| files.iter().filter_map(|p| media::probe(p).ok()).collect::<Vec<_>>();
+            let probe = |files: &Vec<PathBuf>| {
+                files
+                    .iter()
+                    .filter_map(|p| media::probe(p).ok())
+                    .collect::<Vec<_>>()
+            };
             let (lf, rf) = (m.left_files.clone(), m.right_files.clone());
-            tauri::async_runtime::spawn_blocking(move || (probe(&lf), probe(&rf))).await.map_err(err)?
+            tauri::async_runtime::spawn_blocking(move || (probe(&lf), probe(&rf)))
+                .await
+                .map_err(err)?
         }
         _ => (left, right),
     };
     let sync = m.as_ref().and_then(|m| m.sync.clone());
     let free = media::free_space_bytes(&lib.root);
-    Ok(panorama_core::checks::check(&left, &right, sync.as_ref(), free))
+    Ok(panorama_core::checks::check(
+        &left,
+        &right,
+        sync.as_ref(),
+        free,
+    ))
 }
 
 #[derive(Serialize)]
@@ -1763,7 +2103,11 @@ fn disk_status(state: State<AppState>) -> CmdResult<DiskStatus> {
     Ok(DiskStatus {
         library_free: media::free_space_bytes(&lib.root),
         output_free: media::free_space_bytes(&out),
-        work_bytes: lib.list_matches().iter().map(|m| lib.work_bytes(&m.id)).sum(),
+        work_bytes: lib
+            .list_matches()
+            .iter()
+            .map(|m| lib.work_bytes(&m.id))
+            .sum(),
         library_dir: lib.root.clone(),
         output_dir: out,
     })
@@ -1772,7 +2116,9 @@ fn disk_status(state: State<AppState>) -> CmdResult<DiskStatus> {
 /// Output codecs this computer can encode.
 #[tauri::command]
 async fn output_codecs() -> CmdResult<Vec<(String, String, bool)>> {
-    tauri::async_runtime::spawn_blocking(media::available_output_codecs).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(media::available_output_codecs)
+        .await
+        .map_err(err)
 }
 
 // ---------------------------------------------------------------- diagnostics
@@ -1783,7 +2129,8 @@ fn export_diagnostics(state: State<AppState>, dest: PathBuf) -> CmdResult<String
     use std::io::Write;
     let f = std::fs::File::create(&dest).map_err(err)?;
     let mut z = zip::ZipWriter::new(f);
-    let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let opt = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
     let mut add = |name: &str, bytes: &[u8]| -> anyhow::Result<()> {
         z.start_file(name, opt)?;
         z.write_all(bytes)?;
@@ -1791,7 +2138,7 @@ fn export_diagnostics(state: State<AppState>, dest: PathBuf) -> CmdResult<String
     };
     let info = format!(
         "Panorama Studio {}\nOS: {} {}\nTime: {}\n",
-        panorama_core::VERSION,
+        APP_VERSION,
         std::env::consts::OS,
         std::env::consts::ARCH,
         now()
@@ -1848,7 +2195,8 @@ fn updater_url(channel: &str) -> String {
     if let Ok(u) = std::env::var("PANO_UPDATE_URL") {
         return u;
     }
-    let repo = "https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/download/updater";
+    let repo =
+        "https://github.com/zeyadkkhaled/WadiDegla_Stitch-releases/releases/download/updater";
     if channel == "beta" {
         format!("{repo}/latest-beta.json")
     } else {
@@ -1856,7 +2204,7 @@ fn updater_url(channel: &str) -> String {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct UpdateInfo {
     available: bool,
     version: Option<String>,
@@ -1864,11 +2212,49 @@ struct UpdateInfo {
     date: Option<String>,
 }
 
+/// Shown when the update server can't be reached (the raw error goes to the log).
+const UPDATE_OFFLINE_MSG: &str = "Couldn't check for updates (no internet?)";
+
+/// Result of this launch's update check per channel: checked once per launch
+/// (Home, the app shell and Settings all ask); `force` = the "Check now" button.
+static UPDATE_CHECK: tauri::async_runtime::Mutex<Option<(String, Result<UpdateInfo, String>)>> =
+    tauri::async_runtime::Mutex::const_new(None);
+
 #[tauri::command]
-async fn check_update(app: AppHandle, state: State<'_, AppState>) -> CmdResult<UpdateInfo> {
-    use tauri_plugin_updater::UpdaterExt;
+async fn check_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> CmdResult<UpdateInfo> {
     let ch = state.settings.lock().unwrap().update_channel.clone();
-    let url = updater_url(&ch).parse().map_err(err)?;
+    let mut cache = UPDATE_CHECK.lock().await;
+    if !force.unwrap_or(false)
+        && let Some((c, r)) = cache.as_ref()
+        && *c == ch
+    {
+        return r.clone();
+    }
+    let mut r = check_update_once(&app, &ch).await;
+    if let Err(e) = &r {
+        // One retry with a short back-off (flaky Wi-Fi, DNS just waking up).
+        log::warn!("update check failed ({e}); retrying in 3 s");
+        let _ = tauri::async_runtime::spawn_blocking(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3))
+        })
+        .await;
+        r = check_update_once(&app, &ch).await;
+    }
+    let r = r.map_err(|e| {
+        log::warn!("update check failed: {e}");
+        UPDATE_OFFLINE_MSG.to_string()
+    });
+    *cache = Some((ch, r.clone()));
+    r
+}
+
+async fn check_update_once(app: &AppHandle, ch: &str) -> Result<UpdateInfo, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let url = updater_url(ch).parse().map_err(err)?;
     let up = app
         .updater_builder()
         .endpoints(vec![url])
@@ -1908,8 +2294,132 @@ async fn install_update(app: AppHandle, state: State<'_, AppState>) -> CmdResult
     let Some(u) = up.check().await.map_err(err)? else {
         return Ok(());
     };
-    u.download_and_install(|_, _| {}, || {}).await.map_err(err)?;
+    if let Err(e) = u.download_and_install(|_, _| {}, || {}).await {
+        let e = e.to_string();
+        log::warn!("update install failed: {e}");
+        #[cfg(target_os = "macos")]
+        if e.contains("os error 30")
+            || e.contains("Read-only file system")
+            || e.contains("AppTranslocation")
+        {
+            return Err(mac::MOVE_MSG.into());
+        }
+        return Err(e);
+    }
     app.restart();
+}
+
+// ---------------------------------------------------------------- macOS install location
+
+/// macOS: an app run from Downloads / the DMG (or still quarantined) runs from a
+/// read-only "App Translocation" copy, so updates can't replace it.
+#[derive(Serialize)]
+struct InstallLocation {
+    /// The app should be moved to /Applications.
+    needs_move: bool,
+    /// Why ("translocated" | "outside-applications").
+    reason: Option<String>,
+    app_path: Option<String>,
+}
+
+#[tauri::command]
+fn install_location() -> InstallLocation {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(app) = mac::bundle_path() {
+            let p = app.display().to_string();
+            let reason = if p.contains("/AppTranslocation/") {
+                Some("translocated")
+            } else if !p.starts_with("/Applications/")
+                && std::env::var_os("PANO_ALLOW_ANY_LOCATION").is_none()
+            {
+                Some("outside-applications")
+            } else {
+                None
+            };
+            if let Some(r) = reason {
+                log::warn!("app runs from {p} ({r}); updates need it in /Applications");
+            }
+            return InstallLocation {
+                needs_move: reason.is_some(),
+                reason: reason.map(str::to_owned),
+                app_path: Some(p),
+            };
+        }
+    }
+    InstallLocation {
+        needs_move: false,
+        reason: None,
+        app_path: None,
+    }
+}
+
+/// Copy the app to /Applications, clear the quarantine flag on the copy, start it and quit.
+#[tauri::command]
+fn move_to_applications(app: AppHandle) -> CmdResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let dest = mac::move_to_applications().map_err(err)?;
+        log::info!("moved the app to {}; relaunching", dest.display());
+        std::process::Command::new("/usr/bin/open")
+            .arg("-n")
+            .arg(&dest)
+            .spawn()
+            .map_err(err)?;
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("only needed on macOS".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    pub const MOVE_MSG: &str = "The update couldn't be installed because macOS runs Panorama Studio from a temporary, read-only copy (it was opened from Downloads or the disk image). Move Panorama Studio to your Applications folder so updates can install: use the \"Move and restart\" button, or see the steps in the install guide.";
+
+    /// `/…/Panorama Studio.app` of the running executable.
+    pub fn bundle_path() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        exe.ancestors()
+            .find(|p| p.extension().is_some_and(|e| e == "app"))
+            .map(|p| p.to_path_buf())
+    }
+
+    pub fn move_to_applications() -> anyhow::Result<PathBuf> {
+        let src = bundle_path().ok_or_else(|| anyhow::anyhow!("can't find the app bundle"))?;
+        let name = src
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("bad bundle path"))?;
+        let dest = PathBuf::from("/Applications").join(name);
+        let tmp =
+            PathBuf::from("/Applications").join(format!(".{}.moving", name.to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // ditto keeps symlinks, permissions and the code signature intact.
+        let ok = Command::new("/usr/bin/ditto")
+            .arg(&src)
+            .arg(&tmp)
+            .status()?
+            .success();
+        if !ok {
+            let _ = std::fs::remove_dir_all(&tmp);
+            anyhow::bail!("copying to /Applications failed (no permission?)");
+        }
+        let _ = Command::new("/usr/bin/xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(&tmp)
+            .status();
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest)?;
+        }
+        std::fs::rename(&tmp, &dest)?;
+        Ok(dest)
+    }
 }
 
 // ---------------------------------------------------------------- setup
@@ -1919,8 +2429,9 @@ fn init_logging(dir: &Path) {
     let file = tracing_appender::rolling::daily(dir, "panorama-studio.log");
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,wgpu=warn,naga=warn,ort=warn")),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("info,wgpu=warn,naga=warn,ort=warn")
+            }),
         )
         .with_ansi(false)
         .with_writer(file)
@@ -1931,11 +2442,11 @@ fn init_logging(dir: &Path) {
 /// write it to `out` - a GUI exe has no console on Windows), exit 0 / 1.
 /// The app version as built (tauri.conf.json; CI sets it from the tag).
 fn app_version() -> String {
-    serde_json::from_str::<serde_json::Value>(include_str!("../tauri.conf.json"))
-        .ok()
-        .and_then(|v| v["version"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+    APP_VERSION.to_owned()
 }
+
+/// The real build version (build.rs): tag builds "0.3.8-beta.1", dev/local "0.3.8-dev+<sha>".
+pub const APP_VERSION: &str = env!("PANO_APP_VERSION");
 
 pub fn self_check_cli(out: Option<PathBuf>) -> i32 {
     let exe = std::env::current_exe().unwrap_or_default();
@@ -1981,7 +2492,11 @@ pub fn run() {
                 && let Ok(res) = app.path().resource_dir()
             {
                 for d in [res.join("resources"), res.clone()] {
-                    let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+                    let exe = if cfg!(windows) {
+                        "ffmpeg.exe"
+                    } else {
+                        "ffmpeg"
+                    };
                     if d.join(exe).is_file() {
                         // SAFETY: single-threaded setup.
                         unsafe { std::env::set_var("PANO_FFMPEG_DIR", &d) };
@@ -2021,9 +2536,21 @@ pub fn run() {
             let _ = std::fs::create_dir_all(&settings.library_dir);
             log::info!(
                 "Panorama Studio {} starting; library {}",
-                app.package_info().version,
+                APP_VERSION,
                 settings.library_dir.display()
             );
+            // Validate the HDR tone-map routes by their output in the background
+            // (cached per GPU/driver/FFmpeg); logs GPU, routes and scores.
+            std::thread::spawn(|| {
+                let v = panorama_core::tonemap_check::validated();
+                log::info!(
+                    "HDR tone-map route: {}",
+                    panorama_core::media::tonemap_route()
+                        .map(|r| r.name())
+                        .unwrap_or("none works")
+                );
+                let _ = v;
+            });
             let queue = Queue::start(app.handle().clone());
             app.manage(AppState {
                 settings: Mutex::new(settings),
@@ -2084,6 +2611,8 @@ pub fn run() {
             update_endpoint,
             check_update,
             install_update,
+            install_location,
+            move_to_applications,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Panorama Studio");

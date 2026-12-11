@@ -36,6 +36,18 @@ If the Start menu entry is blocked by antivirus, right-click the installer → *
 
    Then open it normally.
 
+### "Read-only file system (os error 30)" when updating
+
+macOS runs an app opened straight from **Downloads** or the **disk image** from a hidden, read-only copy ("App
+Translocation"), so updates can't replace it. From 0.3.8 the app shows **"Move Panorama Studio to your Applications
+folder so updates can install"** with a **Move and restart** button that does it for you. By hand:
+
+1. Quit Panorama Studio.
+2. In Finder, drag **Panorama Studio** from Downloads (or the disk image) into **Applications**.
+3. Eject the Panorama Studio disk image if it is still mounted (Finder sidebar ⏏).
+4. In Terminal: `xattr -dr com.apple.quarantine "/Applications/Panorama Studio.app"`
+5. Open Panorama Studio **from Applications** and run the update again.
+
 ### If the Mac app doesn't open
 
 **Versions 0.1.0 - 0.3.1 crashed on every Mac at start-up** (a signing setting stopped macOS from loading the

@@ -108,8 +108,17 @@ export default function MatchPage({ id, initialStep }: { id: string; initialStep
         </div>
       )}
 
+      {m.prepared && !m.work_missing && !running && step === 0 && (
+        <div className="card flex items-center justify-between gap-4 text-sm">
+          <span className="text-muted">{t.settings.reprepareHint}</span>
+          <button className="btn btn-sm" onClick={() => api.startReprepare(m.id, true).catch((e) => setError(errText(e)))}>
+            {t.settings.reprepare}
+          </button>
+        </div>
+      )}
+
       {step === 0 && <StepVideos m={m} onNext={() => setStep(1)} onRetry={async () => { await api.startAnalysis(m.id); }} busy={!!running} />}
-      {step === 1 && <StepSync m={m} onChange={setM} onNext={() => setStep(2)} busy={!!running} />}
+      {step === 1 && <StepSync m={m} onChange={setM} onNext={() => setStep(2)} onBack={() => setStep(0)} busy={!!running} />}
       {step === 2 && <StepVenue m={m} onChange={setM} onNext={() => setStep(3)} busy={!!running} />}
       {step === 3 && <StepTrim m={m} onChange={setM} onNext={() => setStep(4)} />}
       {step === 4 && <StepExport m={m} />}

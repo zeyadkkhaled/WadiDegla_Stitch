@@ -2,8 +2,12 @@ name: Release
 
 # Push a tag like v0.1.1 (stable) or v0.2.0-beta.1 (beta) to build installers,
 # sign the updater artifacts and publish a GitHub Release + latest.json.
+# Push to dev: build + real-job tests on all platforms, installers uploaded as
+# workflow artifacts only (nothing is published).
 on:
   push:
+    branches:
+      - dev
     tags:
       - "v*"
   workflow_dispatch:
@@ -54,7 +58,7 @@ jobs:
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
@@ -67,7 +71,7 @@ jobs:
         with:
           key: release-${{ matrix.target }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -77,8 +81,16 @@ jobs:
         shell: bash
         run: |
           v="${{ github.event.inputs.version }}"
+          if [ -z "$v" ] && [ "${{ github.ref_type }}" = "branch" ]; then
+            # dev build: bundle version from tauri.conf.json, shown version 0.3.8-dev+<sha>
+            base=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
+            echo "VERSION=$base" >> "$GITHUB_ENV"
+            echo "PANO_VERSION=$base-dev+$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+            exit 0
+          fi
           [ -n "$v" ] || v="${TAG#v}"
           echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "PANO_VERSION=$v" >> "$GITHUB_ENV"
           # Keep app, crate and bundle versions in step with the tag.
           node -e "const f='app/src-tauri/tauri.conf.json';const c=require('./'+f);c.version=process.argv[1];require('fs').writeFileSync(f,JSON.stringify(c,null,2))" "$v"
           node -e "const f='app/package.json';const c=require('./'+f);c.version=process.argv[1];require('fs').writeFileSync(f,JSON.stringify(c,null,2))" "$v"
@@ -289,7 +301,7 @@ jobs:
           fi
           ls -la dist-release
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: build-${{ matrix.name }}
           path: dist-release/*
@@ -298,18 +310,18 @@ jobs:
   release:
     name: Publish release
     needs: build
-    if: github.event_name == 'push' || github.event.inputs.publish != 'false'
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish != 'false')
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PUBLIC_REPO: zeyadkkhaled/WadiDegla_Stitch-releases
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: artifacts
           merge-multiple: true

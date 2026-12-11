@@ -40,6 +40,15 @@ enum Cmd {
         output: PathBuf,
     },
     /// Join / normalise inputs.
+    /// Validate the HDR tone-map routes by their output; prints the scores.
+    /// Exit 1 when no route passes or a corrupted frame is not caught.
+    TonemapCheck {
+        /// Write the reference frame (RGB24) from this route instead.
+        #[arg(long)]
+        write_reference: Option<PathBuf>,
+        #[arg(long, default_value = "libplacebo")]
+        route: String,
+    },
     Prepare {
         #[arg(long, num_args = 1.., required = true)]
         left: Vec<PathBuf>,
@@ -277,16 +286,27 @@ fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&media::probe(&f)?)?);
             }
         }
-        Cmd::LensSearch { query, width, height } => {
+        Cmd::LensSearch {
+            query,
+            width,
+            height,
+        } => {
             for c in lens::search(&query, width, height).into_iter().take(40) {
                 println!("{}", c.label());
             }
             println!("--- ranked main-lens presets for '{query}':");
-            for c in lens::ranked_for_model(&query, width.max(1), height.max(1)).into_iter().take(8) {
+            for c in lens::ranked_for_model(&query, width.max(1), height.max(1))
+                .into_iter()
+                .take(8)
+            {
                 println!("{}", c.label());
             }
         }
-        Cmd::LensPreset { video, model, output } => {
+        Cmd::LensPreset {
+            video,
+            model,
+            output,
+        } => {
             let i = media::probe(&video)?;
             let c = lens::preset_for_model(&model, i.width, i.height)
                 .with_context(|| format!("no profile for {model}"))?;
@@ -301,6 +321,56 @@ fn main() -> Result<()> {
                 c.params.cy,
                 c.params.d
             );
+        }
+        Cmd::TonemapCheck {
+            write_reference,
+            route,
+        } => {
+            use panorama_core::tonemap_check as tc;
+            let r = media::ToneMap::from_id(&route).context("unknown route")?;
+            if let Some(out) = write_reference {
+                tc::write_reference(r, &out)?;
+                println!("wrote {}", out.display());
+                return Ok(());
+            }
+            println!("gpu: {}", tc::gpu_info());
+            let mut any = false;
+            for c in media::tonemap_candidates() {
+                let sc = tc::score_route(*c);
+                any |= sc.ok;
+                match &sc.error {
+                    Some(e) => println!("route {:<14} FAILED   {e}", sc.route),
+                    None => println!(
+                        "route {:<14} {}  dE {:6.2}  cast {:5.2}",
+                        sc.route,
+                        if sc.ok { "ok      " } else { "REJECTED" },
+                        sc.de,
+                        sc.cast
+                    ),
+                }
+                if let Ok(f) = tc::render_route(*c) {
+                    let (de, cast) =
+                        tc::color_sanity(&tc::corrupt_green_magenta(&f), tc::reference());
+                    if cast <= tc::MAX_CAST {
+                        bail!(
+                            "{}: green/magenta-corrupted frame NOT caught (dE {de:.2}, cast {cast:.2})",
+                            c.id()
+                        );
+                    }
+                    println!("    corrupted copy caught: dE {de:.2}, cast {cast:.2}");
+                }
+            }
+            println!(
+                "chosen: {}",
+                media::tonemap_route().map(|r| r.name()).unwrap_or("none")
+            );
+            println!(
+                "chosen-id: {}",
+                media::tonemap_route().map(|r| r.id()).unwrap_or("none")
+            );
+            if !any {
+                bail!("no tone-map route passed");
+            }
         }
         Cmd::Prepare { left, right, work } => {
             let p = prepare::prepare_pair(
@@ -323,13 +393,27 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&r)?);
             eprintln!("sync took {:.1}s", t.elapsed().as_secs_f64());
         }
-        Cmd::DetectLens { left, right, left_orig, right_orig, sync: sync_arg, tags_only } => {
+        Cmd::DetectLens {
+            left,
+            right,
+            left_orig,
+            right_orig,
+            sync: sync_arg,
+            tags_only,
+        } => {
             let lo = left_orig.unwrap_or_else(|| left.clone());
             let ro = right_orig.unwrap_or_else(|| right.clone());
             if tags_only {
                 for p in [&lo, &ro] {
                     let id = panorama_core::lensdetect::identify(p)?;
-                    println!("{}: {:?} / {:?} focal35 {:?} encoder {:?}", p.display(), id.make, id.model, id.focal_35mm, id.encoder);
+                    println!(
+                        "{}: {:?} / {:?} focal35 {:?} encoder {:?}",
+                        p.display(),
+                        id.make,
+                        id.model,
+                        id.focal_35mm,
+                        id.encoder
+                    );
                 }
                 return Ok(());
             }
@@ -341,7 +425,9 @@ fn main() -> Result<()> {
             };
             let (w, h) = (li.width, li.height);
             let (l2, r2) = (left.clone(), right.clone());
-            let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams, rp: &panorama_core::reco_core::calibration::CameraParams, frames: usize| {
+            let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams,
+                           rp: &panorama_core::reco_core::calibration::CameraParams,
+                           frames: usize| {
                 let t0 = std::time::Instant::now();
                 let r = calibrate::calibrate(&calibrate::CalibrateRequest {
                     left: l2.clone(),
@@ -356,7 +442,13 @@ fn main() -> Result<()> {
                 });
                 match r {
                     Ok(o) => {
-                        eprintln!("  calibrated in {:.0}s: conf {:.3}, {} matches, err {:?}", t0.elapsed().as_secs_f64(), o.confidence, o.total_matches, o.mean_error_px);
+                        eprintln!(
+                            "  calibrated in {:.0}s: conf {:.3}, {} matches, err {:?}",
+                            t0.elapsed().as_secs_f64(),
+                            o.confidence,
+                            o.total_matches,
+                            o.mean_error_px
+                        );
                         Some((o.confidence, o.total_matches, o.mean_error_px))
                     }
                     Err(e) => {
@@ -388,14 +480,25 @@ fn main() -> Result<()> {
                         "    {:<28} score {:.3}  line {:>6}  conf {:>5}  matches {:>5}  err {}",
                         panorama_core::lensdetect::short_label(&s.candidate),
                         s.score,
-                        s.line_rms_deg.map(|v| format!("{v:.3}")).unwrap_or("-".into()),
-                        s.calib_confidence.map(|v| format!("{v:.2}")).unwrap_or("-".into()),
+                        s.line_rms_deg
+                            .map(|v| format!("{v:.3}"))
+                            .unwrap_or("-".into()),
+                        s.calib_confidence
+                            .map(|v| format!("{v:.2}"))
+                            .unwrap_or("-".into()),
                         s.matches.map(|v| v.to_string()).unwrap_or("-".into()),
                         s.reproj_px.map(|v| format!("{v:.2}")).unwrap_or("-".into()),
                     );
                 }
             }
-            println!("{}", serde_json::to_string(&res.iter().map(|d| (d.summary(), d.choice.candidate.clone())).collect::<Vec<_>>())?);
+            println!(
+                "{}",
+                serde_json::to_string(
+                    &res.iter()
+                        .map(|d| (d.summary(), d.choice.candidate.clone()))
+                        .collect::<Vec<_>>()
+                )?
+            );
         }
         Cmd::Calibrate {
             left,
@@ -424,18 +527,31 @@ fn main() -> Result<()> {
                 }
             };
             let pick = |tag: Option<&str>, w: u32, h: u32| -> Result<lens::LensChoice> {
-                let m = if force_model { model.as_str() } else { tag.unwrap_or(&model) };
+                let m = if force_model {
+                    model.as_str()
+                } else {
+                    tag.unwrap_or(&model)
+                };
                 let c = lens::ranked_for_model(m, w, h)
                     .into_iter()
                     .nth(lens_rank)
                     .context("no lens profile")?;
-                Ok(lens::LensChoice { params: lens::scale_to(&lens::load(&c)?, w, h), candidate: Some(c) })
+                Ok(lens::LensChoice {
+                    params: lens::scale_to(&lens::load(&c)?, w, h),
+                    candidate: Some(c),
+                })
             };
             let ll = pick(li.model.as_deref(), li.width, li.height)?;
             let rl = match &right_model {
                 Some(m) => {
-                    let c = lens::ranked_for_model(m, ri.width, ri.height).into_iter().next().context("no lens profile")?;
-                    lens::LensChoice { params: lens::scale_to(&lens::load(&c)?, ri.width, ri.height), candidate: Some(c) }
+                    let c = lens::ranked_for_model(m, ri.width, ri.height)
+                        .into_iter()
+                        .next()
+                        .context("no lens profile")?;
+                    lens::LensChoice {
+                        params: lens::scale_to(&lens::load(&c)?, ri.width, ri.height),
+                        candidate: Some(c),
+                    }
                 }
                 None => pick(ri.model.as_deref(), ri.width, ri.height)?,
             };
@@ -458,7 +574,11 @@ fn main() -> Result<()> {
             calibrate::save(&out.calibration, &output)?;
             eprintln!(
                 "calibrated in {:.1}s: confidence {:.2}, {} matches over {} frames, error {:?}",
-                out.elapsed_secs, out.confidence, out.total_matches, out.frames_used, out.mean_error_px
+                out.elapsed_secs,
+                out.confidence,
+                out.total_matches,
+                out.frames_used,
+                out.mean_error_px
             );
         }
         Cmd::SolveView {
@@ -483,21 +603,32 @@ fn main() -> Result<()> {
             let aspect = width as f32 / height as f32;
             let v = if let Some(win) = window {
                 use panorama_core::frame::{Projection, fit_frame};
-                let roi = roi.context("window fit needs --roi (or an outline in the calibration)")?;
+                let roi =
+                    roi.context("window fit needs --roi (or an outline in the calibration)")?;
                 let fr = match win.as_str() {
                     "flat" => fit_frame(&cal, &roi, Projection::Flat, panini, aspect, 0.025)?,
                     "curved" => fit_frame(&cal, &roi, Projection::Curved, panini, aspect, 0.025)?,
                     "panini" => fit_frame(&cal, &roi, Projection::Panini, panini, aspect, 0.025)?,
                     _ => {
-                        let all = view::projection_options(&cal, i.width, i.height, aspect, &roi, panini, 0.0, 0.025, None)?;
+                        let all = view::projection_options(
+                            &cal, i.width, i.height, aspect, &roi, panini, 0.0, 0.025, None,
+                        )?;
                         for o in &all {
                             eprintln!(
                                 "option {:?}: growth {:.2}, empty {:.1} %, cut off {:.1} %, bend {:.1} %, recommended {}, warning {:?}",
-                                o.frame.projection, o.edge_growth, o.empty * 100.0, o.outside * 100.0, o.bend * 100.0, o.recommended, o.warning
+                                o.frame.projection,
+                                o.edge_growth,
+                                o.empty * 100.0,
+                                o.outside * 100.0,
+                                o.bend * 100.0,
+                                o.recommended,
+                                o.warning
                             );
                         }
                         // Auto = the best whole-pitch fit, as the app does.
-                        let opts = view::fit_options(&cal, i.width, i.height, aspect, &roi, panini, 0.0, 0.025)?;
+                        let opts = view::fit_options(
+                            &cal, i.width, i.height, aspect, &roi, panini, 0.0, 0.025,
+                        )?;
                         for o in &opts {
                             eprintln!(
                                 "{:?}: edges {:?} deg, edge growth {:.2}, empty {:.1} %, score {:.2}",
@@ -511,10 +642,16 @@ fn main() -> Result<()> {
                         opts[0].frame
                     }
                 };
-                eprintln!("frame {:?}: edges {:?} deg, edge growth {:.2}", fr.projection, fr.edges_deg(), fr.edge_growth());
+                eprintln!(
+                    "frame {:?}: edges {:?} deg, edge growth {:.2}",
+                    fr.projection,
+                    fr.edges_deg(),
+                    fr.edge_growth()
+                );
                 view::view_from_frame(fr, aspect, view::Framing::FitPitch)
             } else if framing == "fit" {
-                let roi = roi.context("fit framing needs --roi (or an outline in the calibration)")?;
+                let roi =
+                    roi.context("fit framing needs --roi (or an outline in the calibration)")?;
                 view::solve_fit_pitch(&cal, i.width, i.height, aspect, &roi, 0.025, curved)?
             } else {
                 view::solve_full_pitch(
@@ -529,7 +666,10 @@ fn main() -> Result<()> {
                     },
                 )?
             };
-            eprintln!("empty canvas in frame: {:.2} %", 100.0 * view::empty_fraction(&cal, i.width, i.height, &v)?);
+            eprintln!(
+                "empty canvas in frame: {:.2} %",
+                100.0 * view::empty_fraction(&cal, i.width, i.height, &v)?
+            );
             std::fs::write(&output, serde_json::to_string_pretty(&v)?)?;
             println!("{}", serde_json::to_string_pretty(&v)?);
             eprintln!("solved in {:.1}s", t.elapsed().as_secs_f64());
@@ -553,12 +693,23 @@ fn main() -> Result<()> {
                 left_duration: li.duration,
                 right_duration: ri.duration,
             };
-            let mut s = panorama_core::preview::PreviewSession::open(&left, &right, tl, Some(&cal), width, height)?;
+            let mut s = panorama_core::preview::PreviewSession::open(
+                &left,
+                &right,
+                tl,
+                Some(&cal),
+                width,
+                height,
+            )?;
             s.seek(at)?;
             let (pose, fill, curved) = match view_file {
                 Some(f) => {
                     let v: view::FullPitchView = serde_json::from_slice(&std::fs::read(f)?)?;
-                    (panorama_core::preview::Pose::from_view(&v), v.fill, v.cylindrical)
+                    (
+                        panorama_core::preview::Pose::from_view(&v),
+                        v.fill,
+                        v.cylindrical,
+                    )
                 }
                 None => (
                     panorama_core::preview::Pose {
@@ -699,7 +850,11 @@ fn main() -> Result<()> {
             std::fs::write(&output, serde_json::to_string_pretty(&roi)?)?;
             println!("{}", serde_json::to_string_pretty(&roi)?);
         }
-        Cmd::Suggest { left, right, sync: off } => {
+        Cmd::Suggest {
+            left,
+            right,
+            sync: off,
+        } => {
             let li = media::probe(&left)?;
             let ri = media::probe(&right)?;
             let tl = sync::Timeline {
@@ -719,9 +874,12 @@ fn main() -> Result<()> {
                     let mx = |v: &[f32]| v[r.clone()].iter().cloned().fold(0f32, f32::max);
                     eprintln!(
                         "min {m:3}: act L {:5.2} R {:5.2} | cam L {:5.2}/{:5.2} R {:5.2}/{:5.2}",
-                        avg(&lsig.activity), avg(&rsig.activity),
-                        avg(&lsig.camera_motion), mx(&lsig.camera_motion),
-                        avg(&rsig.camera_motion), mx(&rsig.camera_motion)
+                        avg(&lsig.activity),
+                        avg(&rsig.activity),
+                        avg(&lsig.camera_motion),
+                        mx(&lsig.camera_motion),
+                        avg(&rsig.camera_motion),
+                        mx(&rsig.camera_motion)
                     );
                 }
             }
@@ -755,7 +913,19 @@ fn main() -> Result<()> {
                 left_duration: li.duration,
                 right_duration: ri.duration,
             };
-            panorama_core::broadcast::render_overlay(&events, &left, &right, &cal, &tl, &v, start, secs, &broadcast, 16.0 / 9.0, &output)?;
+            panorama_core::broadcast::render_overlay(
+                &events,
+                &left,
+                &right,
+                &cal,
+                &tl,
+                &v,
+                start,
+                secs,
+                &broadcast,
+                16.0 / 9.0,
+                &output,
+            )?;
             println!("{}", output.display());
         }
         Cmd::CheckBlack { video, samples } => {
@@ -792,7 +962,9 @@ fn main() -> Result<()> {
 }
 
 fn parse_segment(s: &str) -> Result<Segment> {
-    let (a, b) = s.split_once('-').context("segment must look like START-END")?;
+    let (a, b) = s
+        .split_once('-')
+        .context("segment must look like START-END")?;
     let start: f64 = a.trim().parse()?;
     let end: f64 = b.trim().parse()?;
     if end <= start {

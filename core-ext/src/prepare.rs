@@ -104,7 +104,9 @@ pub fn order_files(files: &[PathBuf]) -> Result<Vec<(PathBuf, VideoInfo)>> {
 }
 
 fn file_name(p: &Path) -> String {
-    p.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
+    p.file_name()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
 }
 
 fn parse_time(s: Option<&str>) -> f64 {
@@ -221,13 +223,20 @@ pub fn prepare_pair(
     let any_hdr = left[0].1.is_hdr() || right[0].1.is_hdr();
     let tonemap_route = if any_hdr {
         let r = media::tonemap_route().ok_or_else(|| anyhow::anyhow!(media::NO_TONEMAP_MSG))?;
-        log::info!("HDR tone-map route: {}", r.name());
+        let score = crate::tonemap_check::score_of(r)
+            .map(|s| format!("dE {:.2}, cast {:.2}", s.de, s.cast))
+            .unwrap_or_else(|| "forced".into());
+        log::info!("GPU: {}", crate::tonemap_check::gpu_info());
+        log::info!(
+            "HDR tone-map route: {} (validation {score}); decode -hwaccel {}",
+            r.name(),
+            r.hwaccel()
+        );
         notes.push(format!("HDR tone-map route: {}", r.name()));
         Some(r)
     } else {
         None
     };
-    let gpu_tonemap = tonemap_route == Some(media::ToneMap::Libplacebo);
     let mut sides = Vec::new();
     for (name, files) in [("left", &left), ("right", &right)] {
         let first = &files[0].1;
@@ -235,100 +244,204 @@ pub fn prepare_pair(
         let total_secs: f64 = files.iter().map(|(_, i)| i.duration).sum();
         let sources: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
         let joined = files.len() > 1;
-        let path = if !reencode && !joined {
-            files[0].0.clone()
-        } else {
-            let out = opts.work_dir.join(format!("{name}_prepared.mp4"));
-            let mut args: Vec<OsString> = Vec::new();
-            if reencode && first.is_hdr() && gpu_tonemap {
-                args.extend(["-init_hw_device", "vulkan"].map(OsString::from));
-            }
-            let list;
-            if joined {
-                list = write_concat_list(&opts.work_dir.join(format!("{name}_list.txt")), &sources)?;
-                args.extend(["-f", "concat", "-safe", "0"].map(OsString::from));
-                if reencode {
-                    args.extend(["-hwaccel", "auto"].map(OsString::from));
-                }
-                args.push("-i".into());
-                args.push(list.into_os_string());
+        // Fresh per side: a route rejected on the other side is skipped here too.
+        let mut route = tonemap_route
+            .and_then(|_| media::tonemap_route())
+            .or(tonemap_route);
+        let path = loop {
+            let gpu_tonemap = route.is_some_and(|r| r.uses_vulkan());
+            // HDR sources decode the way the route was validated; everything else as before.
+            let hwaccel = if first.is_hdr() {
+                route.map(|r| r.hwaccel()).unwrap_or("auto")
             } else {
-                args.extend(["-hwaccel", "auto", "-i"].map(OsString::from));
-                args.push(files[0].0.clone().into_os_string());
-            }
-            args.extend(["-map", "0:v:0", "-map", "0:a:0?", "-dn", "-sn"].map(OsString::from));
-            if reencode {
-                let mut what: Vec<String> = Vec::new();
-                if first.rotation != 0 {
-                    what.push(format!("rotation {}°", first.rotation));
-                }
-                if first.display_size() != (target.width, target.height) {
-                    let (w, h) = first.display_size();
-                    what.push(format!("{w}x{h} -> {}x{}", target.width, target.height));
-                }
-                if (first.fps() - target.fps()).abs() > 0.01 {
-                    what.push(format!("{:.2} -> {:.2} fps", first.fps(), target.fps()));
-                }
-                notes.push(format!("{name}: re-encoded with {encoder} ({})", what.join(", ")));
-                if first.is_hdr() {
-                    what.push(format!(
-                        "HDR {} tone-mapped to SDR",
-                        match first.color_transfer.as_deref() {
-                            Some("arib-std-b67") => "HLG",
-                            Some("smpte2084") => "PQ",
-                            _ => "BT.2020",
-                        }
-                    ));
-                }
-                let tonemap = if first.is_hdr() {
-                    let route = tonemap_route.unwrap_or(media::ToneMap::Zscale);
-                    let peak = if route == media::ToneMap::Lut3d {
-                        let p = media::hdr_peak(&files[0].0, files[0].1.duration);
-                        notes.push(format!("{name}: HDR peak {p:.3} (tone-map LUT)"));
-                        p
-                    } else {
-                        1.0
-                    };
-                    format!("{},", media::hdr_to_sdr_filter_for(route, first.color_transfer.as_deref(), peak)?)
-                } else {
-                    String::new()
-                };
-                let vf = format!(
-                    "fps={}/{},{}scale={}:{}:force_original_aspect_ratio=increase:flags=lanczos,crop={}:{},setsar=1",
-                    target.fps_num, target.fps_den, tonemap, target.width, target.height, target.width, target.height
-                );
-                args.extend(["-vf".into(), OsString::from(vf), "-fps_mode".into(), "cfr".into()]);
-                for a in media::intermediate_encoder_args(&encoder) {
-                    args.push(a.into());
-                }
-                // Short GOP keeps seeking fast for previews and proxies.
-                let gop = (target.fps() * 2.0).round().max(1.0) as u32;
-                args.extend(["-g".into(), OsString::from(gop.to_string())]);
-                if first.audio_codec.as_deref() == Some("aac") {
-                    args.extend(["-c:a", "copy"].map(OsString::from));
-                } else {
-                    args.extend(["-c:a", "aac", "-b:a", "160k"].map(OsString::from));
-                }
-            } else {
-                notes.push(format!("{name}: joined {} files without re-encoding", files.len()));
-                args.extend(["-c", "copy"].map(OsString::from));
-            }
-            args.extend(["-movflags", "+faststart"].map(OsString::from));
-            args.push(out.clone().into_os_string());
-            let stage = if reencode {
-                format!("Converting {name} video")
-            } else {
-                format!("Joining {name} videos")
+                "auto"
             };
-            media::run_ffmpeg(&args, total_secs, cancel, |f| {
-                on_progress(PrepareProgress {
-                    stage: stage.clone(),
-                    fraction: f,
-                })
-            })?;
-            out
+            let path = if !reencode && !joined {
+                files[0].0.clone()
+            } else {
+                let out = opts.work_dir.join(format!("{name}_prepared.mp4"));
+                let mut args: Vec<OsString> = Vec::new();
+                if reencode && first.is_hdr() && gpu_tonemap {
+                    args.extend(["-init_hw_device", "vulkan"].map(OsString::from));
+                }
+                let list;
+                if joined {
+                    list = write_concat_list(
+                        &opts.work_dir.join(format!("{name}_list.txt")),
+                        &sources,
+                    )?;
+                    args.extend(["-f", "concat", "-safe", "0"].map(OsString::from));
+                    if reencode {
+                        args.extend(["-hwaccel", hwaccel].map(OsString::from));
+                    }
+                    args.push("-i".into());
+                    args.push(list.into_os_string());
+                } else {
+                    args.extend(["-hwaccel", hwaccel, "-i"].map(OsString::from));
+                    args.push(files[0].0.clone().into_os_string());
+                }
+                args.extend(["-map", "0:v:0", "-map", "0:a:0?", "-dn", "-sn"].map(OsString::from));
+                if reencode {
+                    let mut what: Vec<String> = Vec::new();
+                    if first.rotation != 0 {
+                        what.push(format!("rotation {}°", first.rotation));
+                    }
+                    if first.display_size() != (target.width, target.height) {
+                        let (w, h) = first.display_size();
+                        what.push(format!("{w}x{h} -> {}x{}", target.width, target.height));
+                    }
+                    if (first.fps() - target.fps()).abs() > 0.01 {
+                        what.push(format!("{:.2} -> {:.2} fps", first.fps(), target.fps()));
+                    }
+                    notes.push(format!(
+                        "{name}: re-encoded with {encoder} ({})",
+                        what.join(", ")
+                    ));
+                    if first.is_hdr() {
+                        what.push(format!(
+                            "HDR {} tone-mapped to SDR",
+                            match first.color_transfer.as_deref() {
+                                Some("arib-std-b67") => "HLG",
+                                Some("smpte2084") => "PQ",
+                                _ => "BT.2020",
+                            }
+                        ));
+                    }
+                    let tonemap = if first.is_hdr() {
+                        let route = route.unwrap_or(media::ToneMap::Zscale);
+                        let peak = if route == media::ToneMap::Lut3d {
+                            let p = media::hdr_peak(&files[0].0, files[0].1.duration);
+                            notes.push(format!("{name}: HDR peak {p:.3} (tone-map LUT)"));
+                            p
+                        } else {
+                            1.0
+                        };
+                        // Test hook: PANO_TEST_CORRUPT_PREPARE=<route id> swaps the chroma planes
+                        // after that route (the Intel Arc symptom), to exercise the re-prepare path.
+                        let corrupt = std::env::var("PANO_TEST_CORRUPT_PREPARE")
+                            .is_ok_and(|v| v == route.id());
+                        format!(
+                            "{},{}",
+                            media::hdr_to_sdr_filter_for(
+                                route,
+                                first.color_transfer.as_deref(),
+                                peak
+                            )?,
+                            if corrupt { "shuffleplanes=0:2:1," } else { "" }
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let vf = format!(
+                        "fps={}/{},{}scale={}:{}:force_original_aspect_ratio=increase:flags=lanczos,crop={}:{},setsar=1",
+                        target.fps_num,
+                        target.fps_den,
+                        tonemap,
+                        target.width,
+                        target.height,
+                        target.width,
+                        target.height
+                    );
+                    args.extend([
+                        "-vf".into(),
+                        OsString::from(vf),
+                        "-fps_mode".into(),
+                        "cfr".into(),
+                    ]);
+                    for a in media::intermediate_encoder_args(&encoder) {
+                        args.push(a.into());
+                    }
+                    // Short GOP keeps seeking fast for previews and proxies.
+                    let gop = (target.fps() * 2.0).round().max(1.0) as u32;
+                    args.extend(["-g".into(), OsString::from(gop.to_string())]);
+                    if first.audio_codec.as_deref() == Some("aac") {
+                        args.extend(["-c:a", "copy"].map(OsString::from));
+                    } else {
+                        args.extend(["-c:a", "aac", "-b:a", "160k"].map(OsString::from));
+                    }
+                } else {
+                    notes.push(format!(
+                        "{name}: joined {} files without re-encoding",
+                        files.len()
+                    ));
+                    args.extend(["-c", "copy"].map(OsString::from));
+                }
+                args.extend(["-movflags", "+faststart"].map(OsString::from));
+                args.push(out.clone().into_os_string());
+                let stage = if reencode {
+                    format!("Converting {name} video")
+                } else {
+                    format!("Joining {name} videos")
+                };
+                media::run_ffmpeg(&args, total_secs, cancel, |f| {
+                    on_progress(PrepareProgress {
+                        stage: stage.clone(),
+                        fraction: f,
+                    })
+                })?;
+                out
+            };
+            // Check the result: a route can run fine and still give wrong colours
+            // (libplacebo on Intel Arc). Compare with the LUT; on a mismatch, redo
+            // this side with the next validated route.
+            if let Some(r) =
+                route.filter(|r| reencode && first.is_hdr() && *r != media::ToneMap::Lut3d)
+                && std::env::var_os("PANO_SKIP_PREPARED_CHECK").is_none()
+            {
+                match crate::tonemap_check::check_prepared(
+                    &path,
+                    &files[0].0,
+                    files[0].1.duration,
+                    first.color_transfer.as_deref(),
+                    target.width,
+                    target.height,
+                ) {
+                    Ok((de, cast)) if crate::tonemap_check::prepared_ok(de, cast) => {
+                        log::info!(
+                            "{name}: prepared colours checked against the LUT: dE {de:.2}, cast {cast:.2} (ok)"
+                        );
+                    }
+                    Ok((de, cast)) => {
+                        media::reject_route(r);
+                        let next = media::tonemap_route();
+                        log::warn!(
+                            "{name}: prepared colours wrong with {} (dE {de:.2}, cast {cast:.2}); retrying with {}",
+                            r.name(),
+                            next.map(|n| n.name()).unwrap_or("none")
+                        );
+                        let Some(n) = next.filter(|n| *n != r) else {
+                            bail!(media::NO_TONEMAP_MSG)
+                        };
+                        notes.push(format!(
+                        "{name}: colours from {} looked wrong on this computer, so the video was prepared again with {}.",
+                        r.name(),
+                        n.name()
+                    ));
+                        route = Some(n);
+                        continue;
+                    }
+                    Err(e) => log::warn!("{name}: could not check the prepared colours: {e:#}"),
+                }
+            }
+            break path;
         };
         let info = media::probe(&path)?;
+        log::info!(
+            "{name}: prepared {} ({}x{}, pix_fmt {}, decode -hwaccel {}{})",
+            path.display(),
+            info.width,
+            info.height,
+            info.pix_fmt.as_deref().unwrap_or("?"),
+            if first.is_hdr() {
+                route.map(|r| r.hwaccel()).unwrap_or("auto")
+            } else {
+                "auto"
+            },
+            route
+                .filter(|_| first.is_hdr())
+                .map(|r| format!(", tone-map {}", r.id()))
+                .unwrap_or_default()
+        );
         sides.push(PreparedSide {
             path,
             info,
@@ -348,6 +461,9 @@ pub fn prepare_pair(
             right.info.height
         );
     }
+    // A side prepared twice (colour check) adds its notes twice.
+    let mut seen = std::collections::HashSet::new();
+    notes.retain(|n| seen.insert(n.clone()));
     Ok(PreparedPair {
         left,
         right,

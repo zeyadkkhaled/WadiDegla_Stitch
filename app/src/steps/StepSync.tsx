@@ -8,11 +8,13 @@ export default function StepSync({
   m,
   onChange,
   onNext,
+  onBack,
   busy,
 }: {
   m: MatchProject;
   onChange: (m: MatchProject) => void;
   onNext: () => void;
+  onBack?: () => void;
   busy: boolean;
 }) {
   useStepTour("sync");
@@ -23,6 +25,12 @@ export default function StepSync({
   const [frames, setFrames] = useState<{ left: string; right: string; duration: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checked, setChecked] = useState(false);
+  // Very low confidence + estimates minutes apart: likely two different matches/halves.
+  const offs = (s?.estimates ?? []).map((e) => e.offset_secs);
+  const spread = offs.length > 1 ? Math.max(...offs) - Math.min(...offs) : 0;
+  const notSame = !!s && s.confidence < 0.2 && spread > 60;
+  const weak = !!s && s.confidence < 0.4 && m.sync_override === null;
 
   useEffect(() => {
     if (!s) return;
@@ -54,6 +62,22 @@ export default function StepSync({
   return (
     <div className="space-y-4">
       <p className="max-w-3xl text-sm text-muted">{t.sync.intro}</p>
+      {notSame && (
+        <div className="flex items-center justify-between gap-4 rounded-lg border border-danger/50 bg-danger/10 p-4 text-sm">
+          <span className="font-medium">{t.sync.notSameMatch}</span>
+          {onBack && (
+            <button className="btn btn-sm shrink-0" onClick={onBack}>
+              {t.sync.backToVideos}
+            </button>
+          )}
+        </div>
+      )}
+      {weak && (
+        <div className="rounded-lg border-2 border-warn bg-warn/10 p-4 text-sm">
+          <div className="mb-1 text-base font-semibold">{t.sync.weakTitle}</div>
+          <div className="text-muted">{t.sync.weakBody}</div>
+        </div>
+      )}
       <div className="grid grid-cols-3 gap-4">
         <Section title={t.sync.offset} tour="sync-offset">
           <div className="text-2xl font-semibold tabular-nums">
@@ -120,8 +144,14 @@ export default function StepSync({
         </div>
       </Section>
       {error && <ErrorBox message={error} onClose={() => setError(null)} />}
-      <div className="flex justify-end">
-        <button className="btn btn-primary" onClick={onNext}>
+      <div className="flex items-center justify-end gap-4">
+        {weak && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+            {t.sync.weakConfirm}
+          </label>
+        )}
+        <button className="btn btn-primary" disabled={weak && !checked} onClick={onNext}>
           {t.sync.next}
         </button>
       </div>

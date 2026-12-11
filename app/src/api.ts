@@ -24,6 +24,7 @@ export type SyncReport = {
   confidence: number;
   verdict: string;
   drift_ms_per_min: number | null;
+  estimates?: { left_secs: number; offset_secs: number; score: number }[];
 };
 
 export type Suggestion = {
@@ -289,7 +290,7 @@ export const api = {
   outputCodecs: () => invoke<[string, string, boolean][]>("output_codecs"),
   matchSpace: (id: string) => invoke<{ work_bytes: number; export_bytes: number }>("match_space", { id }),
   cleanMatch: (id: string) => invoke<number>("clean_match", { id }),
-  startReprepare: (id: string) => invoke<number>("start_reprepare", { id }),
+  startReprepare: (id: string, force = false) => invoke<number>("start_reprepare", { id, force }),
   aiStatus: () => invoke<AiDiagnostics | null>("ai_status"),
   cameraIds: (id: string) => invoke<CameraIds>("camera_ids", { id }),
   pitchEdges: (id: string) => invoke<[[number, number][], [number, number][]]>("pitch_edges", { id }),
@@ -297,7 +298,9 @@ export const api = {
   cancelJob: (id: number) => invoke<void>("cancel_job", { id }),
   clearFinishedJobs: () => invoke<void>("clear_finished_jobs"),
   exportDiagnostics: (dest: string) => invoke<string>("export_diagnostics", { dest }),
-  checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  checkUpdate: (force = false) => invoke<UpdateInfo>("check_update", { force }),
+  installLocation: () => invoke<{ needs_move: boolean; reason: string | null; app_path: string | null }>("install_location"),
+  moveToApplications: () => invoke<void>("move_to_applications"),
   installUpdate: () => invoke<void>("install_update"),
 };
 

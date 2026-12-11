@@ -3,6 +3,19 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
+## 0.3.8-beta.1
+
+- **Windows: HDR video no longer turns green/magenta on some graphics cards (e.g. Intel Arc).** Each colour
+  conversion is now checked by its result when the app starts, and every prepared video is checked again; if
+  the colours are off, the video is prepared again automatically with the next method. Existing matches: open
+  the match and click **Re-prepare videos**.
+- **Mac: "Read-only file system" when updating.** The app now offers to move itself to Applications so updates
+  can install.
+- Clear warning when the two videos may not be from the same match or half; the manual sync check can't be
+  missed when the sound match is weak; a note when a file looks like a compressed copy.
+- Update check retries once and says "Couldn't check for updates (no internet?)" instead of failing silently.
+- Every build shows its real version (About, Settings, diagnostics, log).
+
 ## 0.3.7
 
 - **Mac: fixed "Filter not found (zscale)" when adding iPhone HDR videos.** HDR footage is now converted with the

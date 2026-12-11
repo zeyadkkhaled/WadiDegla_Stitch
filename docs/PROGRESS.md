@@ -656,3 +656,27 @@ free, D: 63 GB free.
   vs `ci/hdr-reference.png` (Windows libplacebo). Local Windows run: PASS.
 - v0.3.5 CI: Mac pipeline test failed before running (no numpy on Homebrew Python); fixed, released as v0.3.6.
 - v0.3.6 CI: Mac exports gave 0 frames (VideoToolbox decode on the virtual Mac) -> Mac-only retry with software decode; Windows Broadcast on the GPU-less runner hung >30 min -> 10 min limit, warning there. Released as v0.3.7.
+
+# v0.3.8-beta.1 - dev/beta workflow, Intel Arc HDR colours, Mac translocation
+- Workflow: `dev` branch; push to `dev` = build + real-job tests on 3 platforms, installers as Actions artifacts,
+  nothing published. `vX.Y.Z-beta.N` tags -> pre-release + `latest-beta.json` only; stable tags from `main` as
+  before. Steps at the top of `docs/RELEASE.md`. Actions bumped to Node-24 versions (v5).
+- Version: build.rs makes `PANO_APP_VERSION` (CI: tag version or `0.3.8-dev+<sha>`; local `<conf>-dev+<sha>`),
+  used by About/Settings, diagnostics `info.txt` (was the crate's 0.1.0), log header and self-check.
+- Intel Arc green/magenta: libplacebo ran fine but produced wrong chroma. `tonemap_check`: each route tone-maps a
+  synthetic HEVC HLG clip (through `-hwaccel`), compared with the Windows libplacebo reference (dE + mean a*/b*
+  cast); cached per GPU/driver/FFmpeg; routes that fail are skipped. Windows order: libplacebo -> libplacebo with
+  `-hwaccel none` -> LUT -> zscale. Scores here (RTX 3050 Ti): libplacebo 0.00/0.00, sw 0.00/0.00, LUT 1.48/0.20,
+  zscale 13.71/1.24 (dE/cast); green/magenta-corrupted copies score dE ~39, cast 12-18 -> rejected.
+- After prepare: 3 frames of each HDR prepared file vs the LUT tone-map of the original; dE > 8 or cast > 6 ->
+  route rejected, side prepared again with the next route, one-line note. Match: "Re-prepare videos" button.
+- Logs: GPU + driver, route + validation score, `-hwaccel` used, prepared pix_fmt.
+- NVIDIA unchanged: synthetic HDR pair prepared with the v0.3.7 code and this build -> identical decoded-frame
+  md5 (feea2498...); same filter string and args. CI pipeline test: route check + forced corruption
+  (`PANO_TEST_CORRUPT_PREPARE`) must be caught and re-prepared; unit tests for the colour-sanity function.
+- Mac: translocated / outside-Applications app -> "Move and restart" (ditto to /Applications, clear quarantine,
+  relaunch), steps if it fails; read-only update errors show the same explanation. INSTALL.md updated.
+- Update check: once per launch (cached), one retry after 3 s, "Couldn't check for updates (no internet?)".
+- Sync: confidence < 0.2 with estimates > 1 min apart -> "may not be from the same match" + Back to Videos;
+  confidence < 0.4 -> manual check banner + confirm checkbox. Footage note for compressed copies (name, sRGB
+  tag, < 0.05 bit/pixel). Local: 46 unit tests + pipeline test PASS, Windows installer built.
