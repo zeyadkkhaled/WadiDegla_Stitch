@@ -129,23 +129,38 @@ jobs:
           echo "DML_DLL=$env:RUNNER_TEMP\directml\bin\x64-win\DirectML.dll" >> $env:GITHUB_ENV
 
       # ------------------------------------------------------------ macOS deps
+      - name: Cache FFmpeg built from source (Intel Mac)
+        if: matrix.name == 'macos-x86_64'
+        uses: actions/cache@v5
+        with:
+          path: ~/ffmpeg-build
+          key: ffmpeg-build-${{ matrix.target }}-${{ hashFiles('scripts/build-ffmpeg-macos.sh') }}
+
       - name: Install FFmpeg + ONNX Runtime (macOS)
         if: runner.os == 'macOS'
-        timeout-minutes: 40
+        timeout-minutes: 50
         run: |
           if [ "${{ matrix.name }}" = "macos-x86_64" ]; then
-            # Homebrew stopped building Intel bottles (Tier 3): updating brew or upgrading
-            # installed dependencies forces hours of source builds. Use the runner image's
-            # brew snapshot, whose bottles exist.
-            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_UPGRADE=1
+            # Homebrew has no Intel bottles any more (Tier 3): `brew install ffmpeg@8`
+            # rebuilt ~25 dependencies from source (> 1 h). Build FFmpeg 8.1 + x264 +
+            # x265 ourselves instead; cached (actions/cache step above), so only once.
+            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            brew install dylibbundler
+            ff="$HOME/ffmpeg-build"
+            [ -x "$ff/bin/ffmpeg" ] || bash scripts/build-ffmpeg-macos.sh "$ff"
+            echo "FFMPEG_PREFIX=$ff" >> "$GITHUB_ENV"
+            echo "Using FFmpeg built from source in $ff"
+          else
+            # ffmpeg@8: reco's ffmpeg-next 8.1 bindings target FFmpeg 8.x
+            # (plain `ffmpeg` is 9.x on Homebrew now).
+            brew install pkg-config dylibbundler
+            brew install ffmpeg@8
+            # Versioned Cellar path, not the stable opt/ symlink: the cached Rust build
+            # then re-runs ffmpeg-sys's pkg-config when Homebrew moves to a new FFmpeg
+            # (a cache from 8.1.3 failed to link against 8.1.4).
+            ff="$(cd "$(brew --prefix ffmpeg@8)" && pwd -P)"
+            echo "Using $ff"
           fi
-          # ffmpeg@8: reco's ffmpeg-next 8.1 bindings target FFmpeg 8.x
-          # (plain `ffmpeg` is 9.x on Homebrew now).
-          brew install pkg-config dylibbundler
-          # Intel runners may not have ffmpeg@8 yet; 7.x works with the same bindings.
-          if brew install ffmpeg@8; then ffv=ffmpeg@8; else brew install ffmpeg@7; ffv=ffmpeg@7; fi
-          ff="$(brew --prefix $ffv)"
-          echo "Using $ffv from $ff"
           echo "PKG_CONFIG_PATH=$ff/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "$ff/bin" >> "$GITHUB_PATH"
           # ONNX Runtime from NuGet (its GitHub release downloads are gone).

@@ -30,7 +30,7 @@ for t in ffmpeg ffprobe; do
 done
 for b in "${bins[@]}"; do
   dylibbundler -of -b -x "$b" -d "$fw" -p @executable_path/../Frameworks/ \
-    -s "$brew_prefix/lib" >/dev/null
+    -s "$brew_prefix/lib" ${FFMPEG_PREFIX:+-s "$FFMPEG_PREFIX/lib"} >/dev/null
 done
 # sdl2-compat (pulled in by libavdevice) loads libSDL3 by name at start-up and
 # shows a blocking error dialog when it can't: bundle SDL3 next to it (the app
