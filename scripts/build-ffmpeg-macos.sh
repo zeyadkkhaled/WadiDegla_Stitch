@@ -27,6 +27,10 @@ curl -sSfL "https://code.videolan.org/videolan/x264/-/archive/stable/x264-stable
 
 echo "== x265 $X265_VERSION"
 curl -sSfL "https://bitbucket.org/multicoreware/x265_git/downloads/x265_$X265_VERSION.tar.gz" | tar xz
+# CMake 4 refuses x265's `cmake_policy(SET CMP0025/CMP0054 OLD)`. With NEW, Apple's
+# compiler id is "AppleClang", so match on "Clang" for x265's compiler checks.
+sed -i '' -e 's/cmake_policy(SET CMP0025 OLD)/cmake_policy(SET CMP0025 NEW)/' -e 's/cmake_policy(SET CMP0054 OLD)/cmake_policy(SET CMP0054 NEW)/' \
+  -e 's/STREQUAL "Clang"/MATCHES "Clang"/g' "x265_$X265_VERSION/source/CMakeLists.txt"
 (cd "x265_$X265_VERSION/build" && cmake ../source -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_NAME_DIR="$prefix/lib" \
   -DENABLE_SHARED=ON -DENABLE_CLI=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >/dev/null \
   && make -j"$jobs" >/dev/null && make install >/dev/null)
