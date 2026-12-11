@@ -131,7 +131,14 @@ jobs:
       # ------------------------------------------------------------ macOS deps
       - name: Install FFmpeg + ONNX Runtime (macOS)
         if: runner.os == 'macOS'
+        timeout-minutes: 40
         run: |
+          if [ "${{ matrix.name }}" = "macos-x86_64" ]; then
+            # Homebrew stopped building Intel bottles (Tier 3): updating brew or upgrading
+            # installed dependencies forces hours of source builds. Use the runner image's
+            # brew snapshot, whose bottles exist.
+            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_UPGRADE=1
+          fi
           # ffmpeg@8: reco's ffmpeg-next 8.1 bindings target FFmpeg 8.x
           # (plain `ffmpeg` is 9.x on Homebrew now).
           brew install pkg-config dylibbundler
