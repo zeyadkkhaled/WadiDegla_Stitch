@@ -3,7 +3,7 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
-## 0.3.8-beta.3
+## 0.3.8
 
 - **Windows: HDR video no longer turns green/magenta on some graphics cards (e.g. Intel Arc).** Each colour
   conversion is now checked by its result when the app starts, and every prepared video is checked again; if

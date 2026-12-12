@@ -682,3 +682,4 @@ free, D: 63 GB free.
   tag, < 0.05 bit/pixel). Local: 46 unit tests + pipeline test PASS, Windows installer built.
 - v0.3.8-beta.1 CI: Intel Mac job failed after 2 h (Homebrew dropped Intel bottles; brew upgraded deps from source). Fix: runner's brew snapshot, no upgrades, 40 min limit; released as v0.3.8-beta.3 (beta.2 was tagged without the fix and cancelled).
 - dev CI after beta.3: arm64 link error (Rust cache pointed at Homebrew's old ffmpeg@8 8.1.3 dir after 8.1.4) -> versioned Cellar path in PKG_CONFIG_PATH; Intel: brew still rebuilt ~25 deps -> FFmpeg 8.1.4 + x264 + x265 built from source by scripts/build-ffmpeg-macos.sh, cached.
+- **v0.3.8 stable**: beta.3 confirmed working by the user; dev fast-forwarded into main, tagged v0.3.8 from main.
