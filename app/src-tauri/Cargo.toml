@@ -1,6 +1,6 @@
 [package]
 name = "panorama-studio"
-version = "0.3.8"
+version = "0.3.9"
 description = "Panorama Studio - stitch two phone recordings into one full-pitch video"
 edition.workspace = true
 rust-version.workspace = true
