@@ -21,6 +21,8 @@ default = ["ort"]
 ort = ["panorama-core/ort"]
 # Release builds: ONNX Runtime loaded from the app folder (DirectML on Windows).
 load-dynamic = ["panorama-core/load-dynamic", "panorama-core/directml"]
+# Apple-chip Macs: ONNX Runtime's Core ML execution provider (CI passes it for macos-arm64 only).
+coreml = ["panorama-core/coreml"]
 
 [dependencies]
 panorama-core = { path = "../../core-ext", default-features = false }

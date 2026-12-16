@@ -276,6 +276,7 @@ export const en = {
     autoClean: "Working videos are deleted after export to save space (Settings > Keep working files).",
     done: "Finished videos",
     cpuWarning: "Your graphics card can't run the AI here, so Broadcast uses the processor. Expect about {eta} for this match.",
+    cpuWarningMac: "AI acceleration isn't available on this Mac, so Broadcast uses the processor (slower, about {eta} for this match). Tip: export clips (highlights) instead of the whole match.",
     aiMissing: "The AI isn't working on this computer, so Broadcast is not available.",
     size: "Size",
     quality: "Quality",

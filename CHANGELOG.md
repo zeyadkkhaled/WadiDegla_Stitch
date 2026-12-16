@@ -3,6 +3,15 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
+## 0.3.9-beta.1
+
+- **Mac (Apple chip): Broadcast's AI now runs on Apple's Core ML** (Neural Engine / GPU) instead of only the
+  processor, so Broadcast exports should be much faster on M-chip Macs. The **first** Broadcast export after
+  installing is slower while macOS prepares the AI model; it is cached, so later exports start right away.
+- If Core ML can't start or its results don't match, the app automatically uses the processor and says so:
+  "AI acceleration isn't available on this Mac, so Broadcast uses the processor (slower)". Macs never mention a
+  "graphics card" any more. Windows is unchanged.
+
 ## 0.3.8
 
 - **Windows: HDR video no longer turns green/magenta on some graphics cards (e.g. Intel Arc).** Each colour

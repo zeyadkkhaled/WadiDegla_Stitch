@@ -608,6 +608,7 @@ fn build_job(req: &ExportRequest, seg: &Segment, out: &Path, color: [[f32; 6]; 2
                 "broadcast diagnostics: model {} ({} bytes, sha256 {}), providers {:?}, errors {:?}, ORT library {:?}",
                 diag.model, diag.model_bytes, diag.model_sha256, diag.providers, diag.provider_errors, diag.ort_library
             );
+            log::info!("broadcast: AI runs on {}", crate::broadcast::ai_provider(&diag));
             job = job.lookahead(1.5).on_session(move |session, source| {
                 let info = source.info();
                 let is_10bit = source.gpu_pixel_format()
@@ -619,7 +620,17 @@ fn build_job(req: &ExportRequest, seg: &Segment, out: &Path, color: [[f32; 6]; 2
                 if let Some(r) = roi {
                     cfg = cfg.with_field_roi(r);
                 }
-                match reco_autocam::setup_autocam(session, &cfg, info.fps as f32, source.is_gpu_resident()) {
+                let mut setup = reco_autocam::setup_autocam(session, &cfg, info.fps as f32, source.is_gpu_resident());
+                // Apple-chip Macs: if the detector couldn't start with Core ML, try once more on the CPU.
+                #[cfg(target_os = "macos")]
+                if !matches!(setup, Ok(true)) && std::env::var_os("RECO_DISABLE_COREML").is_none() {
+                    log::warn!("broadcast: AI setup failed with Core ML ({setup:?}); retrying on the CPU");
+                    // SAFETY: set before the retry creates its ONNX session.
+                    unsafe { std::env::set_var("RECO_DISABLE_COREML", "1") };
+                    setup = reco_autocam::setup_autocam(session, &cfg, info.fps as f32, source.is_gpu_resident());
+                    log::info!("broadcast: AI runs on CPU (Core ML fallback)");
+                }
+                match setup {
                     Ok(true) => {
                         log::info!("broadcast: AI tracking enabled");
                         // The same field panner reco attaches, wrapped so its

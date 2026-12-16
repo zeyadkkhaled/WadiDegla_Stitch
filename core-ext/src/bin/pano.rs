@@ -40,6 +40,16 @@ enum Cmd {
         output: PathBuf,
     },
     /// Join / normalise inputs.
+    /// AI providers and accelerated (Core ML / DirectML) vs CPU detections on
+    /// frames of a video (or a synthetic input). Exit 1 when they differ.
+    AiCheck {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long)]
+        video: Option<PathBuf>,
+        #[arg(long, default_value_t = 3)]
+        frames: usize,
+    },
     /// Validate the HDR tone-map routes by their output; prints the scores.
     /// Exit 1 when no route passes or a corrupted frame is not caught.
     TonemapCheck {
@@ -321,6 +331,33 @@ fn main() -> Result<()> {
                 c.params.cy,
                 c.params.d
             );
+        }
+        Cmd::AiCheck { model, video, frames } => {
+            let d = panorama_core::broadcast::ai_diagnostics(&model);
+            println!("providers: {:?}", d.providers);
+            if !d.provider_errors.is_empty() {
+                println!("provider errors: {:?}", d.provider_errors);
+            }
+            println!("ai runs on: {}", panorama_core::broadcast::ai_provider(&d));
+            #[cfg(feature = "ort")]
+            {
+                let c = panorama_core::broadcast::compare_inputs(&model, |size| match &video {
+                    Some(v) => grab_chw(v, size, frames).unwrap_or_else(|e| {
+                        eprintln!("frames: {e:#}; using a synthetic input");
+                        vec![panorama_core::broadcast::synthetic_input(size)]
+                    }),
+                    None => vec![panorama_core::broadcast::synthetic_input(size)],
+                })?;
+                println!(
+                    "accelerated vs CPU: {} | detections {} vs {} | max box diff {:.2} px | max conf diff {:.3} | {:.1} ms vs {:.1} ms per {}x{} inference ({:.1} vs {:.1} fps)",
+                    if c.ok { "MATCH" } else { "DIFFERENT" },
+                    c.dets_accel, c.dets_cpu, c.max_box_px, c.max_conf, c.accel_ms, c.cpu_ms, c.input_size, c.input_size,
+                    1000.0 / c.accel_ms.max(1e-3), 1000.0 / c.cpu_ms.max(1e-3)
+                );
+                if !c.ok {
+                    bail!("accelerated and CPU detections differ");
+                }
+            }
         }
         Cmd::TonemapCheck {
             write_reference,
@@ -976,4 +1013,31 @@ fn parse_segment(s: &str) -> Result<Segment> {
 #[allow(dead_code)]
 fn exists(p: &Path) -> bool {
     p.exists()
+}
+
+/// `n` frames spread over `video`, scaled to size x size, as CHW floats 0..1.
+#[cfg(feature = "ort")]
+fn grab_chw(video: &Path, size: u32, n: usize) -> Result<Vec<Vec<f32>>> {
+    let dur = media::probe(video)?.duration.max(0.1);
+    let s = size as usize;
+    let mut out = Vec::new();
+    for i in 0..n.max(1) {
+        let t = dur * (i as f64 + 0.5) / n.max(1) as f64;
+        let o = media::command("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{t:.3}"), "-i"])
+            .arg(video)
+            .args(["-frames:v", "1", "-vf", &format!("scale={s}:{s}"), "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+            .output()?;
+        if o.stdout.len() != s * s * 3 {
+            bail!("could not read a frame at {t:.1} s");
+        }
+        let mut chw = vec![0f32; 3 * s * s];
+        for (p, px) in o.stdout.chunks_exact(3).enumerate() {
+            for c in 0..3 {
+                chw[c * s * s + p] = px[c] as f32 / 255.0;
+            }
+        }
+        out.push(chw);
+    }
+    Ok(out)
 }

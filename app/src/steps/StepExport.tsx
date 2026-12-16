@@ -270,7 +270,7 @@ export default function StepExport({ m }: { m: MatchProject }) {
           )}
           {aiCpu && bc && (
             <p className="mt-3 text-sm text-amber-400">
-              {t.export.cpuWarning.replace("{eta}", cpuEta)}
+              {(/Mac/i.test(navigator.userAgent) ? t.export.cpuWarningMac : t.export.cpuWarning).replace("{eta}", cpuEta)}
             </p>
           )}
           <button

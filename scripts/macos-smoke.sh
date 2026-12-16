@@ -43,7 +43,7 @@ fi
 
 echo "== launch (headless self-check)"
 set +e
-limit 120 /usr/bin/env DYLD_PRINT_LIBRARIES=1 "$bin" --self-check "$work/report.txt" >"$work/stdout.txt" 2>"$work/dyld.txt"
+limit 300 /usr/bin/env DYLD_PRINT_LIBRARIES=1 "$bin" --self-check "$work/report.txt" >"$work/stdout.txt" 2>"$work/dyld.txt"
 code=$?
 set -e
 cat "$work/report.txt" 2>/dev/null || cat "$work/stdout.txt"
@@ -53,7 +53,7 @@ echo "-- libraries loaded from outside /System, /usr/lib and the bundle (must be
 outside=$(grep -E "^dyld(\[[0-9]+\])?: <" "$work/dyld.txt" | grep -v -E "/System/|/usr/lib/|/usr/bin/env|/bin/kill|Panorama Studio.app" || true)
 echo "${outside:-none}"
 if [ "$code" -ne 0 ]; then
-  echo "::error::self-check failed (exit $code; 142 = killed after 120 s)"
+  echo "::error::self-check failed (exit $code; 142 = killed after 300 s)"
   echo "-- its output (the last line shows where it stopped):"
   cat "$work/stdout.txt"
   tail -30 "$work/dyld.txt"
@@ -62,6 +62,15 @@ fi
 if [ -n "$outside" ]; then
   echo "::error::the app loaded libraries from outside its bundle"
   exit 1
+fi
+# Apple-chip build: Broadcast AI must run on Core ML (passed its check vs the CPU).
+if [ "${EXPECT_COREML:-}" = "1" ]; then
+  if grep -q 'providers \["CoreML", "CPU"\]' "$work/report.txt"; then
+    echo "-- Core ML: ok"
+  else
+    echo "::error::self-check does not report providers [\"CoreML\", \"CPU\"]"
+    exit 1
+  fi
 fi
 
 echo "== as downloaded (quarantine attribute)"

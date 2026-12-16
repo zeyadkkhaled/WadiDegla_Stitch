@@ -683,3 +683,17 @@ free, D: 63 GB free.
 - v0.3.8-beta.1 CI: Intel Mac job failed after 2 h (Homebrew dropped Intel bottles; brew upgraded deps from source). Fix: runner's brew snapshot, no upgrades, 40 min limit; released as v0.3.8-beta.3 (beta.2 was tagged without the fix and cancelled).
 - dev CI after beta.3: arm64 link error (Rust cache pointed at Homebrew's old ffmpeg@8 8.1.3 dir after 8.1.4) -> versioned Cellar path in PKG_CONFIG_PATH; Intel: brew still rebuilt ~25 deps -> FFmpeg 8.1.4 + x264 + x265 built from source by scripts/build-ffmpeg-macos.sh, cached.
 - **v0.3.8 stable**: beta.3 confirmed working by the user; dev fast-forwarded into main, tagged v0.3.8 from main.
+
+# v0.3.9-beta.1 - Core ML for Broadcast on Apple-chip Macs
+- Cause of "graphics card can't run the AI" on M-chip Macs: release built with `load-dynamic` only, so reco's
+  CoreML EP (`#[cfg(feature = "coreml")]`) was compiled out; probe = ["CPU"].
+- `coreml` feature (app -> panorama-core -> reco-detect -> ort/coreml), passed by CI for macos-arm64 only (app,
+  pano). Windows/Intel feature sets unchanged. Engine patch 10: `RECO_DISABLE_COREML` + CPU retry when a CoreML
+  session fails to load. Model cache: reco's `~/Library/Caches/reco/coreml-cache` (ORT `ModelCacheDirectory`).
+- `broadcast::compare_inputs`: Core ML vs plain CPU session on the same inputs (detections conf > 0.25 matched
+  by class + IoU >= 0.8, conf diff <= 0.1). macOS `ai_diagnostics` runs it once (synthetic input); failure or
+  error -> RECO_DISABLE_COREML, CoreML dropped from providers (UI shows the Mac CPU message). Export logs the
+  provider and retries AI setup once on the CPU if it fails with Core ML.
+- UI: Mac wording without "graphics card", suggests exporting clips; no warning when Core ML runs.
+- CI arm64: smoke self-check must say providers ["CoreML", "CPU"]; pipeline test runs `pano ai-check` on clip
+  frames (must MATCH) and a 2 s Broadcast clip with Core ML vs RECO_DISABLE_COREML (mean diff < 3/255), prints fps.

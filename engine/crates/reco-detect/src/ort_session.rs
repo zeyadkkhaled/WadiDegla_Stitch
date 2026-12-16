@@ -242,9 +242,15 @@ pub fn create_ort_session(
         }
     };
 
-    // CoreML EP for macOS.
+    // CoreML EP for macOS. PANORAMA PATCH: RECO_DISABLE_COREML forces the CPU
+    // (fallback after a failed Core ML check).
     #[cfg(feature = "coreml")]
-    let mut builder = {
+    let coreml_on = std::env::var_os("RECO_DISABLE_COREML").is_none();
+    #[cfg(feature = "coreml")]
+    let mut builder = if !coreml_on {
+        log::info!("ORT: CoreML disabled (RECO_DISABLE_COREML), using CPU");
+        builder
+    } else {
         let coreml_cache = reco_cache_dir("coreml-cache");
         let coreml_cache_str = coreml_cache.to_string_lossy().into_owned();
         match builder.with_execution_providers([ort::ep::CoreML::default()
@@ -278,6 +284,19 @@ pub fn create_ort_session(
         }
     };
 
+    // PANORAMA PATCH: if Core ML can't compile/load the model, retry on the CPU.
+    #[cfg(feature = "coreml")]
+    let session = match builder.commit_from_file(model_path) {
+        Ok(s) => s,
+        Err(e) if coreml_on => {
+            log::warn!("ORT: CoreML session failed ({e}), retrying on CPU");
+            // SAFETY: set before the retry; readers only check presence.
+            unsafe { std::env::set_var("RECO_DISABLE_COREML", "1") };
+            return create_ort_session(model_path, fallback_labels);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    #[cfg(not(feature = "coreml"))]
     let session = builder.commit_from_file(model_path)?;
 
     // Extract input size from model metadata (BCHW layout).

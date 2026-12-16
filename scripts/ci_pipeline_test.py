@@ -135,10 +135,11 @@ def gen_pair(kind, d):
 
 def probe(p):
     r = run([FP, "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=pix_fmt,color_transfer,color_primaries,color_space,width,height:format=duration", "-of", "json", p])
+             "stream=pix_fmt,color_transfer,color_primaries,color_space,width,height,nb_frames:format=duration", "-of", "json", p])
     j = json.loads(r.stdout or "{}")
     s = (j.get("streams") or [{}])[0]
     s["duration"] = float(j.get("format", {}).get("duration", 0))
+    s["frames"] = int(s.get("nb_frames") or 0) if str(s.get("nb_frames", "")).isdigit() else 0
     return s
 
 
@@ -147,7 +148,43 @@ def is_sdr709(s):
             and s.get("color_primaries") == "bt709")
 
 
-def job(pano, kind, d, model, broadcast):
+def pair_src(d, side):
+    return os.path.join(d, "src", f"{side}.mp4")
+
+
+def coreml_checks(pano, model, video, cmd, bo):
+    """Apple-chip build: Core ML is the AI provider, gives the same detections as the
+    CPU on the clip's frames, and the 2 s Broadcast clip matches a CPU-only render."""
+    print("== Core ML (Apple chip)")
+    r = run([pano, "ai-check", "--model", model, "--video", video, "--frames", "4"], timeout=900)
+    out = r.stdout or ""
+    for l in out.splitlines():
+        if l.startswith(("providers", "provider errors", "ai runs on", "accelerated vs CPU")):
+            print("   ", l)
+    check('providers: ["CoreML", "CPU"]' in out, "Core ML is an AI provider (passed its check vs the CPU)")
+    check(r.returncode == 0 and "MATCH" in out, "Core ML detections match the CPU on the clip's frames")
+    # Broadcast clip with Core ML (already rendered: bo) vs on the CPU only.
+    import time
+    bc = bo.replace(".mp4", "-cpu.mp4")
+    env = dict(os.environ, RECO_DISABLE_COREML="1")
+    t0 = time.time()
+    rc = run([bc if x == bo else x for x in cmd], timeout=900, env=env)
+    t_cpu = time.time() - t0
+    if not check(rc.returncode == 0, "2 s Broadcast export on the CPU only (RECO_DISABLE_COREML)"):
+        return
+    diffs = []
+    for t in (0.3, 1.0, 1.7):
+        a, b = frame_rgb(bo, t), frame_rgb(bc, t)
+        if a.shape == b.shape and a.size:
+            diffs.append(np.abs(a - b).mean() * 255)
+    worst = max(diffs) if diffs else 999
+    print(f"    Broadcast picture Core ML vs CPU: mean abs diff {', '.join(f'{d:.2f}' for d in diffs)} (0-255)")
+    check(worst < 3.0, "Broadcast clip with Core ML looks the same as on the CPU (mean diff < 3/255)")
+    n = probe(bc).get("frames") or 0
+    return t_cpu, n
+
+
+def job(pano, kind, d, model, broadcast, expect_coreml=False):
     print(f"== {kind} pair")
     pair = gen_pair(kind, os.path.join(d, "src"))
     if not pair:
@@ -190,9 +227,19 @@ def job(pano, kind, d, model, broadcast):
                "--segment", "0-2", "-o", bo]
         if model:
             cmd += ["--model", model]
+        import time
+        t0 = time.time()
         r = run(cmd, timeout=600)
+        t_bc = time.time() - t0
         if broadcast == "run":
             check(r.returncode == 0 and is_sdr709(probe(bo)), "sdr: 2 s Broadcast export")
+            n = probe(bo).get("frames") or 0
+            print(f"    Broadcast 2 s: {t_bc:.1f} s wall" + (f", {n / t_bc:.1f} fps (whole export incl. start-up)" if n else ""))
+            if expect_coreml and r.returncode == 0 and model:
+                res = coreml_checks(pano, model, pair_src(d, "left"), cmd, bo)
+                if res:
+                    t_cpu, nc = res
+                    print(f"    CPU-only 2 s Broadcast: {t_cpu:.1f} s wall" + (f", {nc / t_cpu:.1f} fps" if nc else ""))
         elif broadcast == "try":
             # GitHub's Windows runners have no GPU: the AI camera may be too slow there.
             ok = r.returncode == 0
@@ -248,6 +295,7 @@ def main():
     ap.add_argument("--enforce-color", action="store_true", help="fail when outside dE 2 / luma 2 %% / sat 3 %%")
     ap.add_argument("--save-frame", help="write the HDR prepared frame here (to make the reference)")
     ap.add_argument("--only", choices=["hdr", "sdr", "mixed"], action="append")
+    ap.add_argument("--expect-coreml", action="store_true", help="Apple-chip build: require Core ML for the AI")
     a = ap.parse_args()
     a.pano = os.path.abspath(a.pano)
     shutil.rmtree(a.work, ignore_errors=True)
@@ -259,7 +307,7 @@ def main():
     check(tc.returncode == 0, "a tone-map route passes and corrupted frames are caught")
     hdr_prepared = None
     for kind in a.only or ["hdr", "sdr", "mixed"]:
-        lp = job(a.pano, kind, os.path.join(a.work, kind), a.model, a.broadcast)
+        lp = job(a.pano, kind, os.path.join(a.work, kind), a.model, a.broadcast, a.expect_coreml)
         if kind == "hdr":
             hdr_prepared = lp
             # Re-prepare path: corrupt the chosen GPU route's output like the Intel Arc bug;

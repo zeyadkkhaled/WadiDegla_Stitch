@@ -20,7 +20,7 @@ path = "src/bin/pano.rs"
 # `ort` = ONNX Runtime statically downloaded (dev). Release builds use
 # `load-dynamic` and ship onnxruntime next to the executable (as reco's release.yml does).
 default = ["ort"]
-ort = ["reco-autocam/ort", "reco-detect/ort"]
+ort = ["reco-autocam/ort", "reco-detect/ort", "dep:ort"]
 load-dynamic = ["ort", "reco-autocam/load-dynamic", "reco-detect/load-dynamic"]
 directml = ["reco-autocam/directml", "reco-detect/directml"]
 coreml = ["reco-autocam/coreml"]
@@ -31,6 +31,8 @@ reco-io = { path = "../engine/crates/reco-io", features = ["ffmpeg"] }
 reco-calibrate = { path = "../engine/crates/reco-calibrate", features = ["io"] }
 reco-autocam = { path = "../engine/crates/reco-autocam", default-features = false }
 reco-detect = { path = "../engine/crates/reco-detect", default-features = false }
+# Same ort as reco-detect (features unify); used for the Core ML vs CPU check.
+ort = { version = "2.0.0-rc.12", optional = true, default-features = false }
 sha2 = "0.10"
 fontdue = "0.9"
 anyhow = "1"

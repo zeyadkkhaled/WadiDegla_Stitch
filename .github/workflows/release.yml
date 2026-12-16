@@ -240,7 +240,7 @@ jobs:
             export APPLE_CERTIFICATE_PASSWORD="$S_APPLE_CERTIFICATE_PASSWORD"
             export APPLE_SIGNING_IDENTITY="$S_APPLE_SIGNING_IDENTITY"
           fi
-          npx tauri build --target ${{ matrix.target }} --bundles app -- --no-default-features --features load-dynamic
+          npx tauri build --target ${{ matrix.target }} --bundles app -- --no-default-features --features load-dynamic${{ matrix.name == 'macos-arm64' && ',coreml' || '' }}
 
       # Homebrew's FFmpeg dylibs are linked by absolute path; copy them into
       # the bundle and rewrite install names so the app runs on Macs without
@@ -263,7 +263,7 @@ jobs:
         if: runner.os == 'macOS'
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: bash scripts/macos-smoke.sh "$(ls target/macos-out/*.dmg | head -1)"
+        run: EXPECT_COREML=${{ matrix.name == 'macos-arm64' && '1' || '0' }} bash scripts/macos-smoke.sh "$(ls target/macos-out/*.dmg | head -1)"
 
       - name: Smoke test the installer (Windows)
         timeout-minutes: 10
@@ -290,7 +290,7 @@ jobs:
           RUSTFLAGS: ${{ runner.os == 'macOS' && '-C link-arg=-Wl,-rpath,@executable_path/../Frameworks' || '' }}
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then python -m pip install --quiet numpy; else python3 -m pip install --quiet --user --break-system-packages numpy; fi
-          cargo build --release -p panorama-core --bin pano --target ${{ matrix.target }} --no-default-features --features load-dynamic
+          cargo build --release -p panorama-core --bin pano --target ${{ matrix.target }} --no-default-features --features load-dynamic${{ matrix.name == 'macos-arm64' && ',coreml' || '' }}
           pano="$PWD/target/${{ matrix.target }}/release/pano"
           args=(--work "$RUNNER_TEMP/pipeline" --model "$MODEL_PATH" --reference ci/hdr-reference.png)
           if [ "$RUNNER_OS" = "Windows" ]; then
@@ -306,6 +306,7 @@ jobs:
             py=python3; args+=(--enforce-color)
             ort="$app/Contents/Resources/libonnxruntime.dylib"
             if [ -f "$ort" ]; then export ORT_DYLIB_PATH="$ort"; args+=(--broadcast run); else args+=(--broadcast skip); fi
+            [ "${{ matrix.name }}" = "macos-arm64" ] && args+=(--expect-coreml)
           fi
           "$py" scripts/ci_pipeline_test.py --pano "$pano" "${args[@]}"
 

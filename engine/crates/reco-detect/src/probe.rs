@@ -124,9 +124,9 @@ pub fn probe_execution_providers() -> AiProbeResult {
             }
         }
 
-        // CoreML EP (macOS)
+        // CoreML EP (macOS); skipped when RECO_DISABLE_COREML is set (PANORAMA PATCH).
         #[cfg(feature = "coreml")]
-        {
+        if std::env::var_os("RECO_DISABLE_COREML").is_none() {
             let result: Result<(), String> = match Session::builder() {
                 Ok(b) => b
                     .with_execution_providers([ort::ep::CoreML::default()
