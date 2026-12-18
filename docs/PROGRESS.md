@@ -701,7 +701,7 @@ free, D: 63 GB free.
   post-processing head (GatherElements "Out of range value in index tensor": TopK indices -> Div/Mod -> Gather in
   16-bit on the Neural Engine); our check fell back to the CPU as designed. CI's virtual Mac has no Neural Engine,
   so it passed there.
-- v0.3.9-beta.2: model split at `/model.23/Transpose_output_0` (backbone + 18-node head) by
+- v0.3.9-beta.3 (beta.2 CI failed: no onnxruntime wheel for the runner Python; now optional): model split at `/model.23/Transpose_output_0` (backbone + 18-node head) by
   `scripts/split-yolo-head.py` (CI, macos-arm64; verified identical to the full model), engine patch 11 runs the
   backbone on Core ML and the head on the CPU. Local split test (CPU): 6 vs 6 detections, identical. CI ai-check
   now uses test photos with people (bus.jpg, zidane.jpg; >= 3 detections required). Notes: macOS 14.4+ recommended.

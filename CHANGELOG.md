@@ -3,7 +3,7 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
-## 0.3.9-beta.2
+## 0.3.9-beta.3
 
 - **Mac (Apple chip): Core ML now really runs Broadcast's AI.** In beta.1 Core ML started but the last step of
   the AI model (picking the final detections) gave wrong results on the Neural Engine, so the app fell back to
