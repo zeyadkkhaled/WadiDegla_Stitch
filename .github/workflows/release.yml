@@ -185,6 +185,17 @@ jobs:
           sum=$(command -v shasum >/dev/null && echo "shasum -a 256" || echo "sha256sum")
           echo "3f6e5b6c9adaaf7f033810526f12826557e92fafaffa6df2d0ed06512f5e3821  $RUNNER_TEMP/models/yolo26n.onnx" | $sum -c
           echo "MODEL_PATH=$RUNNER_TEMP/models/yolo26n.onnx" >> "$GITHUB_ENV"
+          if [ "${{ matrix.name }}" = "macos-arm64" ]; then
+            # Core ML would run the post-processing head's index maths in 16-bit on the
+            # Neural Engine: ship the model split (Core ML backbone + CPU head).
+            python3 -m pip install --quiet --user --break-system-packages onnx onnxruntime numpy
+            python3 scripts/split-yolo-head.py "$RUNNER_TEMP/models/yolo26n.onnx"
+            # Test images with real objects for the Core ML vs CPU detection check.
+            mkdir -p "$RUNNER_TEMP/ai-test"
+            for f in bus.jpg zidane.jpg; do
+              curl -sSfL --retry 4 -o "$RUNNER_TEMP/ai-test/$f" "https://github.com/ultralytics/assets/releases/download/v0.0.0/$f"
+            done
+          fi
 
       - name: Stage bundled files
         shell: bash

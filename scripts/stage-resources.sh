@@ -32,6 +32,10 @@ esac
 model="${MODEL_PATH:-${PANO_DEV:-D:/dev}/models/yolo26n.onnx}"
 if [ -f "$model" ]; then
   cp "$model" "$dest/yolo26n.onnx"
+  # Apple-chip Macs: split model (Core ML backbone + CPU head), made by scripts/split-yolo-head.py.
+  for part in backbone head; do
+    [ -f "${model%.onnx}.$part.onnx" ] && cp "${model%.onnx}.$part.onnx" "$dest/yolo26n.$part.onnx"
+  done
 else
   echo "warning: model not found at $model - broadcast view will be unavailable" >&2
 fi

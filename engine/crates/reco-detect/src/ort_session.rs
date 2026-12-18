@@ -174,6 +174,58 @@ pub fn reco_cache_dir(subdir: &str) -> PathBuf {
     dir
 }
 
+/// PANORAMA PATCH 11: like [`create_ort_session`], but with Core ML on and
+/// `<stem>.backbone.onnx` + `<stem>.head.onnx` next to the model, the backbone
+/// runs with Core ML and the post-processing head (integer index maths that
+/// Core ML would run in 16-bit on the Neural Engine) in a separate CPU session.
+/// Returns `(session, head, input_size, labels)`; `head` is None otherwise.
+pub fn create_ort_session_split(
+    model_path: &Path,
+    fallback_labels: Vec<String>,
+) -> Result<(Session, Option<Session>, u32, Vec<String>), SessionError> {
+    #[cfg(feature = "coreml")]
+    if std::env::var_os("RECO_DISABLE_COREML").is_none() {
+        let stem = model_path.with_extension("");
+        let bb = stem.with_extension("backbone.onnx");
+        let hd = stem.with_extension("head.onnx");
+        if bb.is_file() && hd.is_file() {
+            let (main, size, labels) = create_ort_session(&bb, fallback_labels)?;
+            let head = Session::builder()?
+                .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
+                .map_err(ort::Error::from)?
+                .commit_from_file(&hd)?;
+            log::info!("ORT: split model - backbone {} (Core ML unless disabled), head on CPU", bb.display());
+            return Ok((main, Some(head), size, labels));
+        }
+    }
+    let (main, size, labels) = create_ort_session(model_path, fallback_labels)?;
+    Ok((main, None, size, labels))
+}
+
+/// PANORAMA PATCH 11: run the model (and its CPU head, if split) on one input.
+/// Returns `(output count, shape of output 0, output 0 data)`.
+pub fn run_yolo(
+    session: &mut Session,
+    head: Option<&mut Session>,
+    input: ort::value::TensorRef<'_, f32>,
+) -> Result<(usize, Vec<i64>, Vec<f32>), ort::Error> {
+    let outputs = session.run(ort::inputs![input])?;
+    let take = |o: &ort::session::SessionOutputs| -> Result<(usize, Vec<i64>, Vec<f32>), ort::Error> {
+        let (shape, slice) = o[0].try_extract_tensor::<f32>()?;
+        Ok((o.len(), shape.to_vec(), slice.to_vec()))
+    };
+    match head {
+        None => take(&outputs),
+        Some(h) => {
+            let (_, shape, feat) = take(&outputs)?;
+            let dims: Vec<usize> = shape.iter().map(|d| *d as usize).collect();
+            let t = ort::value::TensorRef::from_array_view((dims, feat.as_slice()))?;
+            let out = h.run(ort::inputs![t])?;
+            take(&out)
+        }
+    }
+}
+
 /// Create an ORT session with common settings and platform-specific EPs.
 ///
 /// Shared by [`CpuYoloDetector`](crate::CpuYoloDetector) and

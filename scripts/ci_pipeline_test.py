@@ -156,13 +156,21 @@ def coreml_checks(pano, model, video, cmd, bo):
     """Apple-chip build: Core ML is the AI provider, gives the same detections as the
     CPU on the clip's frames, and the 2 s Broadcast clip matches a CPU-only render."""
     print("== Core ML (Apple chip)")
-    r = run([pano, "ai-check", "--model", model, "--video", video, "--frames", "4"], timeout=900)
+    imgs = [os.path.join(os.environ.get("RUNNER_TEMP", ""), "ai-test", f) for f in ("bus.jpg", "zidane.jpg")]
+    imgs = [p for p in imgs if os.path.isfile(p)]
+    cmd_ai = [pano, "ai-check", "--model", model, "--video", video, "--frames", "4"]
+    for p in imgs:
+        cmd_ai += ["--video", p]
+    if imgs:
+        cmd_ai += ["--min-detections", "3"]  # real people / a bus: a meaningful comparison
+    r = run(cmd_ai, timeout=900)
     out = r.stdout or ""
     for l in out.splitlines():
-        if l.startswith(("providers", "provider errors", "ai runs on", "accelerated vs CPU")):
+        if l.startswith(("providers", "provider errors", "ai runs on", "accelerated vs CPU")) or "split model" in l:
             print("   ", l)
     check('providers: ["CoreML", "CPU"]' in out, "Core ML is an AI provider (passed its check vs the CPU)")
-    check(r.returncode == 0 and "MATCH" in out, "Core ML detections match the CPU on the clip's frames")
+    check(r.returncode == 0 and "MATCH" in out,
+          "Core ML (split: backbone on Core ML, head on CPU) detections match the CPU" + (" on test photos with people" if imgs else ""))
     # Broadcast clip with Core ML (already rendered: bo) vs on the CPU only.
     import time
     bc = bo.replace(".mp4", "-cpu.mp4")

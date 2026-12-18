@@ -45,10 +45,14 @@ enum Cmd {
     AiCheck {
         #[arg(long)]
         model: PathBuf,
+        /// Videos or images (repeatable); frames are spread over each video.
         #[arg(long)]
-        video: Option<PathBuf>,
+        video: Vec<PathBuf>,
         #[arg(long, default_value_t = 3)]
         frames: usize,
+        /// Fail unless the CPU finds at least this many detections (a meaningful test).
+        #[arg(long, default_value_t = 0)]
+        min_detections: usize,
     },
     /// Validate the HDR tone-map routes by their output; prints the scores.
     /// Exit 1 when no route passes or a corrupted frame is not caught.
@@ -332,7 +336,7 @@ fn main() -> Result<()> {
                 c.params.d
             );
         }
-        Cmd::AiCheck { model, video, frames } => {
+        Cmd::AiCheck { model, video, frames, min_detections } => {
             let d = panorama_core::broadcast::ai_diagnostics(&model);
             println!("providers: {:?}", d.providers);
             if !d.provider_errors.is_empty() {
@@ -341,12 +345,18 @@ fn main() -> Result<()> {
             println!("ai runs on: {}", panorama_core::broadcast::ai_provider(&d));
             #[cfg(feature = "ort")]
             {
-                let c = panorama_core::broadcast::compare_inputs(&model, |size| match &video {
-                    Some(v) => grab_chw(v, size, frames).unwrap_or_else(|e| {
-                        eprintln!("frames: {e:#}; using a synthetic input");
-                        vec![panorama_core::broadcast::synthetic_input(size)]
-                    }),
-                    None => vec![panorama_core::broadcast::synthetic_input(size)],
+                let c = panorama_core::broadcast::compare_inputs(&model, |size| {
+                    let mut all: Vec<Vec<f32>> = Vec::new();
+                    for v in &video {
+                        match grab_chw(v, size, frames) {
+                            Ok(f) => all.extend(f),
+                            Err(e) => eprintln!("frames of {}: {e:#}", v.display()),
+                        }
+                    }
+                    if all.is_empty() {
+                        all.push(panorama_core::broadcast::synthetic_input(size));
+                    }
+                    all
                 })?;
                 println!(
                     "accelerated vs CPU: {} | detections {} vs {} | max box diff {:.2} px | max conf diff {:.3} | {:.1} ms vs {:.1} ms per {}x{} inference ({:.1} vs {:.1} fps)",
@@ -356,6 +366,9 @@ fn main() -> Result<()> {
                 );
                 if !c.ok {
                     bail!("accelerated and CPU detections differ");
+                }
+                if c.dets_cpu < min_detections {
+                    bail!("only {} CPU detections on the test inputs (need {min_detections})", c.dets_cpu);
                 }
             }
         }
@@ -1018,13 +1031,20 @@ fn exists(p: &Path) -> bool {
 /// `n` frames spread over `video`, scaled to size x size, as CHW floats 0..1.
 #[cfg(feature = "ort")]
 fn grab_chw(video: &Path, size: u32, n: usize) -> Result<Vec<Vec<f32>>> {
-    let dur = media::probe(video)?.duration.max(0.1);
+    // Still images: one frame.
+    let dur = media::probe(video).map(|i| i.duration).unwrap_or(0.0);
+    let n = if dur < 0.2 { 1 } else { n };
     let s = size as usize;
     let mut out = Vec::new();
     for i in 0..n.max(1) {
         let t = dur * (i as f64 + 0.5) / n.max(1) as f64;
-        let o = media::command("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{t:.3}"), "-i"])
+        let mut cmd = media::command("ffmpeg");
+        cmd.args(["-hide_banner", "-loglevel", "error"]);
+        if dur >= 0.2 {
+            cmd.args(["-ss", &format!("{t:.3}")]);
+        }
+        let o = cmd
+            .arg("-i")
             .arg(video)
             .args(["-frames:v", "1", "-vf", &format!("scale={s}:{s}"), "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
             .output()?;

@@ -3,6 +3,16 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
+## 0.3.9-beta.2
+
+- **Mac (Apple chip): Core ML now really runs Broadcast's AI.** In beta.1 Core ML started but the last step of
+  the AI model (picking the final detections) gave wrong results on the Neural Engine, so the app fell back to
+  the processor. The model now runs in two parts: Core ML does the heavy part, the processor does the small last
+  step. The first Broadcast export after updating is slower while macOS prepares the model (cached afterwards).
+- **macOS 14.4 (Sonoma) or newer is recommended** for the best AI speed on Apple-chip Macs; older versions work
+  but may be slower.
+- Still automatic: if Core ML can't be used, Broadcast uses the processor and says so. Windows is unchanged.
+
 ## 0.3.9-beta.1
 
 - **Mac (Apple chip): Broadcast's AI now runs on Apple's Core ML** (Neural Engine / GPU) instead of only the

@@ -32,6 +32,8 @@ use super::{postprocess, postprocess_balldet};
 /// in pixel coordinates).
 pub struct CpuYoloDetector {
     session: Session,
+    /// PANORAMA PATCH 11: post-processing head on the CPU (split model, Core ML).
+    head: Option<Session>,
     input_size: u32,
     confidence_threshold: f32,
     labels: Vec<String>,
@@ -63,8 +65,8 @@ impl CpuYoloDetector {
         confidence_threshold: f32,
         labels: Vec<String>,
     ) -> Result<Self, crate::ort_session::SessionError> {
-        let (session, input_size, labels) =
-            crate::ort_session::create_ort_session(path.as_ref(), labels)?;
+        let (session, head, input_size, labels) =
+            crate::ort_session::create_ort_session_split(path.as_ref(), labels)?;
 
         log::info!(
             "CpuYoloDetector loaded: input={}x{}, {} classes, conf_thresh={}",
@@ -79,6 +81,7 @@ impl CpuYoloDetector {
 
         Ok(Self {
             session,
+            head,
             input_size,
             confidence_threshold,
             labels,
@@ -229,10 +232,10 @@ impl CpuYoloDetector {
             TensorRef::from_array_view(([1, 3, sz, sz], self.rgb_chw_buf.as_slice()))
                 .map_err(|e| DetectorError::InferenceFailed(format!("tensor build: {e}")))?;
 
-        let outputs = {
+        // PANORAMA PATCH 11: backbone (+ CPU head when split) via run_yolo.
+        let (n_outputs, shape, out_data) = {
             reco_core::profile_scope!("yolo_inference");
-            self.session
-                .run(ort::inputs![input_tensor])
+            crate::ort_session::run_yolo(&mut self.session, self.head.as_mut(), input_tensor)
                 .map_err(|e| DetectorError::InferenceFailed(format!("ort run: {e}")))?
         };
 
@@ -243,14 +246,12 @@ impl CpuYoloDetector {
         // external ball detector emits multiple (boxes + seg heads) with a
         // raw pre-NMS, cxcywh, conf-in-col-5 layout. Pick the decoder by
         // output count - both share a signature.
-        let postproc = if outputs.len() > 1 {
+        let postproc = if n_outputs > 1 {
             postprocess_balldet
         } else {
             postprocess
         };
-        let (shape, slice) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| DetectorError::InferenceFailed(format!("output extract: {e}")))?;
+        let slice = out_data.as_slice();
         let n = shape[1] as usize;
 
         let detections = postproc(
@@ -264,7 +265,7 @@ impl CpuYoloDetector {
             frame.width,
             frame.height,
         );
-        drop(outputs);
+        drop(out_data);
 
         if !detections.is_empty() {
             log::debug!(
@@ -317,21 +318,19 @@ impl CpuYoloDetector {
         let input_tensor = TensorRef::from_array_view(([1, 3, sz, sz], data))
             .map_err(|e| DetectorError::InferenceFailed(format!("tensor build: {e}")))?;
 
-        let outputs = {
+        // PANORAMA PATCH 11: backbone (+ CPU head when split) via run_yolo.
+        let (n_outputs, shape, out_data) = {
             reco_core::profile_scope!("yolo_inference");
-            self.session
-                .run(ort::inputs![input_tensor])
+            crate::ort_session::run_yolo(&mut self.session, self.head.as_mut(), input_tensor)
                 .map_err(|e| DetectorError::InferenceFailed(format!("ort run: {e}")))?
         };
 
-        let postproc = if outputs.len() > 1 {
+        let postproc = if n_outputs > 1 {
             postprocess_balldet
         } else {
             postprocess
         };
-        let (shape, slice) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| DetectorError::InferenceFailed(format!("output extract: {e}")))?;
+        let slice = out_data.as_slice();
         let n = shape[1] as usize;
 
         // Recompute letterbox params to match the preprocessor's layout
@@ -353,7 +352,7 @@ impl CpuYoloDetector {
             src_width,
             src_height,
         );
-        drop(outputs);
+        drop(out_data);
 
         Ok(detections)
     }

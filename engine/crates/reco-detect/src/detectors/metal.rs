@@ -33,6 +33,8 @@ enum InferenceBackend {
     /// Runtime ONNX-to-CoreML conversion, may fall back to CPU.
     OrtSession {
         session: ort::session::Session,
+        /// PANORAMA PATCH 11: post-processing head on the CPU (split model).
+        head: Option<ort::session::Session>,
         input_size: u32,
     },
 }
@@ -109,11 +111,12 @@ impl MetalYoloDetector {
             (InferenceBackend::CoreMlNative(coreml), input_size, labels)
         } else {
             // ORT with CoreML EP fallback (uses shared session builder).
-            let (session, input_size, labels) =
-                crate::ort_session::create_ort_session(path, labels)?;
+            let (session, head, input_size, labels) =
+                crate::ort_session::create_ort_session_split(path, labels)?;
             (
                 InferenceBackend::OrtSession {
                     session,
+                    head,
                     input_size,
                 },
                 input_size,
@@ -177,6 +180,7 @@ impl MetalYoloDetector {
             }
             InferenceBackend::OrtSession {
                 session,
+                head,
                 input_size,
             } => {
                 reco_core::profile_scope!("metal_ort_inference");
@@ -192,18 +196,11 @@ impl MetalYoloDetector {
                     }
                 };
 
-                let outputs = match session.run(ort::inputs![tensor]) {
-                    Ok(o) => o,
+                // PANORAMA PATCH 11: backbone (+ CPU head when split).
+                match crate::ort_session::run_yolo(session, head.as_mut(), tensor) {
+                    Ok((_, shape, data)) => Some((shape[1] as usize, data)),
                     Err(e) => {
                         log::error!("ORT inference failed: {e}");
-                        return None;
-                    }
-                };
-
-                match outputs[0].try_extract_tensor::<f32>() {
-                    Ok((shape, slice)) => Some((shape[1] as usize, slice.to_vec())),
-                    Err(e) => {
-                        log::error!("Failed to extract YOLO output: {e}");
                         None
                     }
                 }

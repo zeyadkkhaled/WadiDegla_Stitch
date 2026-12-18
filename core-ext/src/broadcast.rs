@@ -214,35 +214,36 @@ pub fn compare_coreml_cpu(model: &Path, inputs: &[fn(u32) -> Vec<f32>]) -> anyho
 /// Like [`compare_coreml_cpu`], with prepared inputs (CHW 0..1 per frame).
 #[cfg(feature = "ort")]
 pub fn compare_inputs(model: &Path, make: impl Fn(u32) -> Vec<Vec<f32>>) -> anyhow::Result<CoremlCheck> {
-    let (mut accel, size, _) = reco_detect::create_ort_session(model, Vec::new()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // Same session setup as Broadcast (split backbone on Core ML + CPU head on Apple-chip Macs).
+    let (mut accel, mut head, size, _) =
+        reco_detect::ort_session::create_ort_session_split(model, Vec::new()).map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut cpu = ort::session::Session::builder()
         .and_then(|b| b.with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3).map_err(Into::into))
         .and_then(|mut b| b.commit_from_file(model).map_err(Into::into))
         .map_err(|e: ort::Error| anyhow::anyhow!("CPU session: {e}"))?;
     let frames = make(size);
     let s = size as usize;
-    let run = |sess: &mut ort::session::Session, data: &[f32]| -> anyhow::Result<(Vec<f32>, usize)> {
+    let run = |sess: &mut ort::session::Session, head: Option<&mut ort::session::Session>, data: &[f32]| -> anyhow::Result<(Vec<f32>, usize)> {
         let t = ort::value::TensorRef::from_array_view(([1, 3, s, s], data)).map_err(|e| anyhow::anyhow!("tensor: {e}"))?;
-        let out = sess.run(ort::inputs![t]).map_err(|e| anyhow::anyhow!("run: {e}"))?;
-        let (shape, slice) = out[0].try_extract_tensor::<f32>().map_err(|e| anyhow::anyhow!("output: {e}"))?;
+        let (_, shape, out) = reco_detect::ort_session::run_yolo(sess, head, t).map_err(|e| anyhow::anyhow!("run: {e}"))?;
         let cols = *shape.last().context("empty output shape")? as usize;
-        if slice.iter().any(|v| !v.is_finite()) {
+        if out.iter().any(|v| !v.is_finite()) {
             anyhow::bail!("output has NaN/inf");
         }
-        Ok((slice.to_vec(), cols))
+        Ok((out, cols))
     };
     let (mut t_acc, mut t_cpu, mut n_t) = (0.0, 0.0, 0usize);
     let mut c = CoremlCheck { ok: true, dets_accel: 0, dets_cpu: 0, max_box_px: 0.0, max_conf: 0.0, accel_ms: 0.0, cpu_ms: 0.0, input_size: size };
     // First run per session warms up (Core ML compiles the model).
     if let Some(f) = frames.first() {
-        run(&mut accel, f)?;
-        run(&mut cpu, f)?;
+        run(&mut accel, head.as_mut(), f)?;
+        run(&mut cpu, None, f)?;
     }
     for f in &frames {
         let t0 = std::time::Instant::now();
-        let (a, cols) = run(&mut accel, f)?;
+        let (a, cols) = run(&mut accel, head.as_mut(), f)?;
         let t1 = std::time::Instant::now();
-        let (b, cols_b) = run(&mut cpu, f)?;
+        let (b, cols_b) = run(&mut cpu, None, f)?;
         t_acc += (t1 - t0).as_secs_f64();
         t_cpu += t1.elapsed().as_secs_f64();
         n_t += 1;

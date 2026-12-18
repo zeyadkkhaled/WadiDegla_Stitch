@@ -697,3 +697,11 @@ free, D: 63 GB free.
 - UI: Mac wording without "graphics card", suggests exporting clips; no warning when Core ML runs.
 - CI arm64: smoke self-check must say providers ["CoreML", "CPU"]; pipeline test runs `pano ai-check` on clip
   frames (must MATCH) and a 2 s Broadcast clip with Core ML vs RECO_DISABLE_COREML (mean diff < 3/255), prints fps.
+- v0.3.9-beta.1 on a real M-chip Mac: Core ML registered (361/384 nodes) but the first inference failed in the
+  post-processing head (GatherElements "Out of range value in index tensor": TopK indices -> Div/Mod -> Gather in
+  16-bit on the Neural Engine); our check fell back to the CPU as designed. CI's virtual Mac has no Neural Engine,
+  so it passed there.
+- v0.3.9-beta.2: model split at `/model.23/Transpose_output_0` (backbone + 18-node head) by
+  `scripts/split-yolo-head.py` (CI, macos-arm64; verified identical to the full model), engine patch 11 runs the
+  backbone on Core ML and the head on the CPU. Local split test (CPU): 6 vs 6 detections, identical. CI ai-check
+  now uses test photos with people (bus.jpg, zidane.jpg; >= 3 detections required). Notes: macOS 14.4+ recommended.
