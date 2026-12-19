@@ -3,6 +3,19 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
+## 0.4.1-beta.1
+
+- **Lenses are automatic again, as in the earlier betas:** each camera uses the phone model from the video file,
+  or the iPhone 13 1x main lens when the file has none. The app no longer guesses a lens from calibration
+  results. A lens only changes when you pick one with Change, and only a picked lens is saved for the venue.
+- **Venues fixed automatically:** a venue that saved a guessed lens (for example "Samsung Galaxy S23 Ultra") is
+  set back to automatic and calibrated again the next time you open it. Lenses you picked are kept.
+- **Picking a lens during calibration** now stops that calibration and starts again with your lens.
+- **Move around while preparing:** you can open Sync (or any ready step) while preparing runs; the job keeps
+  going and its progress shows on every page.
+- **One steady time left:** a single "about X left" with the current step's name. It counts down smoothly and
+  only goes up when a slower step starts, with one line saying why.
+
 ## 0.4.0-beta.1
 
 - **Fix sync by hand:** in the Sync step, "Fix sync by hand" shows both videos side by side, each with its own

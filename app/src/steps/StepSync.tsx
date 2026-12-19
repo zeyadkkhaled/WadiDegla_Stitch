@@ -54,7 +54,7 @@ export default function StepSync({
     };
   }, [m.id, time, offset, s]);
 
-  if (!s) return busy ? null : <ErrorBox message="The videos are not prepared yet." />;
+  if (!s) return busy ? <p className="text-sm text-muted">{t.prepare.waiting}</p> : <ErrorBox message="The videos are not prepared yet." />;
 
   const skipL = Math.max(-offset, 0) / fps;
   const skipR = Math.max(offset, 0) / fps;

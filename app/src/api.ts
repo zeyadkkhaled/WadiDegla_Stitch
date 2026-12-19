@@ -196,6 +196,7 @@ export type Venue = {
   curve?: number;
   flat_aspect?: number | null;
   alert_dismissed?: [Projection, number] | null;
+  lens_reset?: boolean;
 };
 export type FillStyle = "smart" | "blur" | "solid" | "crop";
 

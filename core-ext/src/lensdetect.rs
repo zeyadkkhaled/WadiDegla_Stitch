@@ -157,7 +157,7 @@ impl LensDetection {
             LensSource::Metadata => format!("{name} (from file metadata)"),
             LensSource::Auto => format!("best match {name} (auto-detected, {:.0} % confidence)", self.confidence * 100.0),
             LensSource::Manual => format!("{name} (chosen by hand)"),
-            LensSource::Fallback => format!("{name} (default - no metadata, not detected)"),
+            LensSource::Fallback => format!("{name} (automatic - no phone model in the file)"),
         }
     }
 }
@@ -403,7 +403,35 @@ pub fn best_confidence(v: &[CandidateScore]) -> f64 {
     (1.0 / z.max(1.0)).clamp(0.0, 0.99)
 }
 
-/// Detect both cameras. `calibrate` runs a real calibration for a pair of
+/// Automatic lenses (the default path): the phone model from each file's
+/// metadata, otherwise the iPhone 13 main lens. Never guesses from
+/// calibration scores.
+pub fn automatic(left_originals: &[PathBuf], right_originals: &[PathBuf], w: u32, h: u32) -> Result<[LensDetection; 2]> {
+    let fallback = lens::default_preset(w, h).context("no default lens profile")?;
+    let one = |files: &[PathBuf]| -> LensDetection {
+        let id = files.first().map(|p| identify(p).unwrap_or_default()).unwrap_or_default();
+        match metadata_choice(&id, w, h) {
+            Some(ch) => LensDetection { camera: id, choice: ch, source: LensSource::Metadata, confidence: 0.95, scored: Vec::new() },
+            None => LensDetection { camera: id, choice: fallback.clone(), source: LensSource::Fallback, confidence: 0.0, scored: Vec::new() },
+        }
+    };
+    Ok([one(left_originals), one(right_originals)])
+}
+
+/// Lens for a phone model read from the file (main lens, or the ultra-wide
+/// when the focal length / lens name says so).
+pub fn metadata_choice(id: &CameraId, w: u32, h: u32) -> Option<LensChoice> {
+    let model = id.model.as_ref()?;
+    let ultra = id.focal_35mm.is_some_and(|f| f < 18.0) || id.lens_model.as_deref().is_some_and(|l| l.to_lowercase().contains("ultra"));
+    let cands = if ultra { ultra_wide_for(model, w, h) } else { lens::ranked_for_model(model, w, h) };
+    cands
+        .into_iter()
+        .filter(|c| c.camera.to_lowercase().ends_with(&model.to_lowercase()))
+        .find_map(|c| load_choice(&c, w, h))
+}
+
+/// Detect both cameras by scoring candidates (diagnostics / `pano` only; the
+/// app uses [`automatic`]). `calibrate` runs a real calibration for a pair of
 /// profiles (None when it fails); it is only called when a side has no
 /// usable metadata. `progress` gets short status texts.
 pub fn detect(inp: &DetectInput, calibrate: &mut CalibrateFn, mut progress: impl FnMut(&str)) -> Result<[LensDetection; 2]> {
@@ -415,15 +443,7 @@ pub fn detect(inp: &DetectInput, calibrate: &mut CalibrateFn, mut progress: impl
     // 1. Metadata.
     let mut from_meta: [Option<LensChoice>; 2] = [None, None];
     for (i, id) in ids.iter().enumerate() {
-        if let Some(model) = &id.model {
-            let ultra = id.focal_35mm.is_some_and(|f| f < 18.0)
-                || id.lens_model.as_deref().is_some_and(|l| l.to_lowercase().contains("ultra"));
-            let cands = if ultra { ultra_wide_for(model, w, h) } else { lens::ranked_for_model(model, w, h) };
-            from_meta[i] = cands
-                .into_iter()
-                .filter(|c| c.camera.to_lowercase().ends_with(&model.to_lowercase()))
-                .find_map(|c| load_choice(&c, w, h));
-        }
+        from_meta[i] = metadata_choice(id, w, h);
     }
     // 2. Score the rest.
     let fallback = lens::default_preset(w, h).context("no default lens profile")?;

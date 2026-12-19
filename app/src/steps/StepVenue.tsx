@@ -20,7 +20,7 @@ export default function StepVenue({
 }) {
   // Not while a calibration / analysis job runs for this match: start when it's done.
   useStepTour("venue", !busy);
-  const { settings, jobsVersion } = useStore();
+  const { settings, jobsVersion, jobs } = useStore();
   const [venues, setVenues] = useState<Venue[]>([]);
   const [venue, setVenue] = useState<Venue | null>(null);
   const [mode, setMode] = useState<"reuse" | "new">("new");
@@ -78,15 +78,12 @@ export default function StepVenue({
   };
   const lensText = (side: "left" | "right"): { text: string; low: boolean } => {
     const manual = side === "left" ? left : right;
-    const i = side === "left" ? 0 : 1;
     if (manual?.candidate) return { text: `${manual.candidate.camera.replace("Apple ", "")} · ${kindOf(manual.candidate.lens)} (${t.venue.chosen})`, low: false };
-    const info = venue?.lens_info?.[i];
-    if (info && (info.source === "fallback" || (info.source === "auto" && info.confidence < 0.6))) return { text: t.venue.notSure, low: true };
-    if (info && info.source !== "manual") return { text: info.summary, low: false };
+    // Automatic: the phone model from the file, else iPhone 13 1x.
     const meta = side === "left" ? ids?.left_lens : ids?.right_lens;
     const model = side === "left" ? ids?.left.model : ids?.right.model;
-    if (meta?.candidate && model) return { text: `${model} · ${t.venue.kinds.main} (${t.venue.fromFile})`, low: false };
-    return { text: `${t.venue.willDetect}${ids ? ` (${t.venue.noMeta})` : ""}`, low: false };
+    if (meta?.candidate && model) return { text: t.venue.autoFile.replace("{lens}", `${model} · ${kindOf(meta.candidate.lens)}`), low: false };
+    return { text: t.venue.auto.replace("{lens}", "iPhone 13 · 1x"), low: false };
   };
 
   useEffect(() => {
@@ -113,6 +110,17 @@ export default function StepVenue({
     return () => clearTimeout(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roiDirty]);
+
+  const calibrating = jobs.some((j) => j.match_id === m.id && j.kind === "calibrate" && (j.status === "running" || j.status === "queued"));
+
+  // A guessed lens from an older beta was set back to automatic: calibrate again once.
+  const [resetStarted, setResetStarted] = useState(false);
+  useEffect(() => {
+    if (!venue || venue.id !== m.venue_id || !venue.lens_reset || venue.calibration || busy || resetStarted) return;
+    setResetStarted(true);
+    calibrate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [venue, busy]);
 
   const lastVenue = useMemo(() => venues.find((v) => v.id === settings?.last_venue), [venues, settings]);
 
@@ -155,6 +163,7 @@ export default function StepVenue({
         <Section title={t.venue.lensTitle} tour="venue-lenses">
           <p className="mb-3 text-xs text-muted">{t.venue.lensHelp}</p>
           {recal && <p className="mb-3 text-sm text-accent">{t.venue.recalibrating}</p>}
+          {venue?.lens_reset && !venue.calibration && venue.id === m.venue_id && <p className="mb-3 text-sm text-accent">{t.venue.lensReset}</p>}
           <div className="space-y-2">
             {(["left", "right"] as const).map((side) => {
               const lt = lensText(side);
@@ -166,7 +175,18 @@ export default function StepVenue({
                     <span className={lt.low ? "font-medium text-warn" : ""}>{lt.text}</span>
                     <span className="ml-auto flex gap-2">
                       {manual && (
-                        <button className="btn btn-sm" onClick={() => (side === "left" ? setLeft(null) : setRight(null))}>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => {
+                            const next = side === "left" ? { left: null, right } : { left, right: null };
+                            setLeft(next.left);
+                            setRight(next.right);
+                            if (calibrating || (venue && venue.id === m.venue_id)) {
+                              setRecal(true);
+                              calibrate(next);
+                            }
+                          }}
+                        >
                           {t.venue.useAuto}
                         </button>
                       )}
@@ -185,8 +205,9 @@ export default function StepVenue({
                           setLeft(next.left);
                           setRight(next.right);
                           setEditing(null);
-                          // Already calibrated: calibrate again with the new lens right away.
-                          if (venue && venue.id === m.venue_id) {
+                          // Calibrating now or already calibrated: (re)start with the picked lens.
+                          // The backend cancels a running calibration for this match.
+                          if (calibrating || (venue && venue.id === m.venue_id)) {
                             setRecal(true);
                             calibrate(next);
                           }
@@ -217,7 +238,7 @@ export default function StepVenue({
               >
                 <div className="font-medium">{v.name}</div>
                 <div className="text-xs text-muted">
-                  {v.left_lens?.candidate?.camera ?? "custom lens"} · {v.video_size ? `${v.video_size[0]}x${v.video_size[1]}` : ""}
+                  {v.left_lens?.candidate?.camera ?? t.venue.auto.replace("{lens}", "iPhone 13 · 1x")} · {v.video_size ? `${v.video_size[0]}x${v.video_size[1]}` : ""}
                 </div>
                 <div className="text-xs text-muted">Updated {v.updated.slice(0, 10)}</div>
               </button>
@@ -345,7 +366,7 @@ export default function StepVenue({
         </>
       )}
 
-      {m.venue_id && !busy && venue && venue.id === m.venue_id && (
+      {m.venue_id && !busy && venue && venue.id === m.venue_id && !!venue.calibration && (
         <FramingPanel key={framingKey} matchId={m.id} venue={venue} onChange={setVenue} start={steadyPoint(m.suggestion, m.suggestion?.start ?? 0, 10)} />
       )}
 

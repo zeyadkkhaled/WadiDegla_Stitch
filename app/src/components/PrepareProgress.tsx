@@ -6,8 +6,9 @@ import { ProgressBar } from "./ui";
 
 /** "fps:60:30" | "hdr:left" | "size" | "join:left:3" -> one plain line. */
 export function whyText(why: string | null | undefined): string | null {
-  if (!why) return null;
-  const [k, a, b] = why.split(":");
+  const first = why?.split("|")[0];
+  if (!first) return null;
+  const [k, a, b] = first.split(":");
   const w = t.prepare.why;
   if (k === "fps") return w.fps.replace("{a}", a).replace("{b}", b);
   if (k === "hdr") return a === "both" ? w.hdrBoth : w.hdrOne;
@@ -22,6 +23,8 @@ export default function PrepareProgress({ job }: { job: JobInfo }) {
   const steps = job.steps ?? [];
   const now = steps.find((s) => s.state === "now");
   const why = whyText(job.why);
+  // "...|slower:convert": a new, slower step raised the time left.
+  const slower = job.why?.split("|").find((x) => x.startsWith("slower:"))?.slice(7);
   const slow = now && (now.label === "convert" || (now.label === "read" && why));
   return (
     <div className="space-y-2">
@@ -33,13 +36,17 @@ export default function PrepareProgress({ job }: { job: JobInfo }) {
               {t.prepare.steps[s.label] ?? s.label}
             </div>
             <ProgressBar value={s.state === "done" ? 1 : s.state === "now" ? s.progress : 0} />
-            <div className="mt-1 text-muted">
-              {s.state === "skipped" ? t.prepare.skipped : s.state === "now" && s.eta_secs != null ? t.prepare.left.replace("{t}", fmtTime(s.eta_secs)) : "\u00a0"}
-            </div>
+            <div className="mt-1 text-muted">{s.state === "skipped" ? t.prepare.skipped : "\u00a0"}</div>
           </div>
         ))}
       </div>
-      {job.eta_secs != null && <div className="text-sm">{t.prepare.total.replace("{t}", fmtTime(job.eta_secs))}</div>}
+      {/* One time left for the whole job, plus the current step's name. */}
+      <div className="text-sm">
+        {now && <span className="font-medium">{t.prepare.steps[now.label] ?? now.label}</span>}
+        {now && job.eta_secs != null && " · "}
+        {job.eta_secs != null && t.prepare.total.replace("{t}", fmtTime(job.eta_secs))}
+      </div>
+      {slower && t.prepare.slower[slower] && <div className="text-xs text-muted">{t.prepare.slower[slower]}</div>}
       {slow && why && (
         <div className="text-xs text-muted">
           {why}{" "}

@@ -720,3 +720,21 @@ free, D: 63 GB free.
   changing it on a calibrated venue starts calibration again.
 - `suggest::steady_point`: steady part, 1 s clear of bumps/re-aims; used for test/broadcast previews (export
   `preview_at` override), venue/framing/sync previews, the match thumbnail and timeline thumbnails. 48 unit tests.
+
+# v0.4.1-beta.1 - automatic lenses again, steady time left
+- Cause: since v0.3 a file without a phone model got a lens from calibration scores (lowest reprojection error
+  wins). On the 2008 match the guess was S23 Ultra / iPhone 11 (0.68 px vs 1.67 px for iPhone 13), and the venue
+  saved it. Lower error does not mean a straighter pitch.
+- `lensdetect::automatic`: file metadata, else iPhone 13 1x; `detect` (scoring) stays for `pano detect-lens` only.
+  Calibration never applies a guessed lens. Only a picked lens is stored as "manual" for the venue.
+- Migration (`Venue::migrate_auto_lenses`, on load/list): sides with source "auto" -> automatic, calibration
+  dropped, `lens_reset` -> the Venue step calibrates again once. Picked lenses kept. `pano migrate-venue`.
+  On a copy of the live "Home ground": Auto / Auto -> automatic / automatic.
+- A new calibration cancels a running/queued one for the match (lens picked mid-calibration restarts with it).
+- Prepare: one time left (step name + total), speed so far weighted by step size, eases 20 % per update,
+  rises <= 10 % at once and at most every 10 s, unless a new slower step starts (one line says why). Sync opens
+  while preparing; the running job shows in the sidebar on every page.
+- Checks (Fit pitch, Panini, 3840x1080): short pair automatic (iPhone 13, no metadata) edges -79.8/+73.0/-32.6/
+  +13.9 deg, x1.70, 5.7 % filled vs v0.3.3 calibration -78.7/+71.8/-32.2/+13.4, x1.67, 5.7 % (same lens params).
+  2008 match automatic (iPhone 13 both, HandBrake files, no metadata): -82.4/+78.7/-37.2/+11.0 (161 deg wide,
+  centre -13 deg), x1.77, 8.6 % filled; its saved venue (iPhone 11 guess): -76.3/+72.8, x1.62, 8.7 %.

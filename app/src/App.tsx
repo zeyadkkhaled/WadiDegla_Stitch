@@ -18,7 +18,8 @@ import crest from "../assets/club-crest.png";
 import gazelle from "../assets/gazelle-gold-trim.png";
 import { t } from "./strings";
 import { useStore, type Route } from "./store";
-import { api, errText, type CheckItem, type UpdateInfo } from "./api";
+import { api, errText, fmtTime, type CheckItem, type UpdateInfo } from "./api";
+import { ProgressBar } from "./components/ui";
 import LibraryPage from "./pages/LibraryPage";
 import NewMatchPage from "./pages/NewMatchPage";
 import MatchPage from "./pages/MatchPage";
@@ -125,6 +126,8 @@ export default function App() {
   const active = jobs.filter(
     (j) => j.status === "running" || j.status === "queued",
   ).length;
+  // The running job, shown on every page (sync/prepare keeps going while you move around).
+  const runningJob = jobs.find((j) => j.status === "running");
 
   // Startup self-check: show only problems.
   useEffect(() => {
@@ -258,6 +261,17 @@ export default function App() {
             )}
           </div>
         </nav>
+        {runningJob && !(route.page === "match" && route.id === runningJob.match_id) && (
+          <button
+            className="mt-4 w-full rounded-lg border border-line p-2 text-left text-xs hover:border-muted"
+            onClick={() => go({ page: "match", id: runningJob.match_id })}
+          >
+            <div className="truncate font-medium">{runningJob.title}</div>
+            <div className="mb-1 truncate text-muted">{runningJob.stage}</div>
+            <ProgressBar value={runningJob.progress} />
+            {runningJob.eta_secs != null && <div className="mt-1 text-muted">{t.prepare.total.replace("{t}", fmtTime(runningJob.eta_secs))}</div>}
+          </button>
+        )}
         <div className="mt-auto px-1 text-xs text-muted">{theme.tagline}</div>
       </aside>
       <main className="relative flex-1 overflow-auto">

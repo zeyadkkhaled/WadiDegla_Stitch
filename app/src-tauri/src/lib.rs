@@ -333,6 +333,14 @@ struct PrepSteps {
     why: Option<String>,
     cur: usize,
     started: std::time::Instant,
+    /// Seconds spent in finished steps / their estimates (speed so far).
+    spent: f64,
+    spent_est: f64,
+    /// Time left as shown, when it was shown, and when it last went up.
+    shown: Option<(f64, std::time::Instant)>,
+    last_rise: Option<std::time::Instant>,
+    /// Step key when a slower step raised the estimate (strings.ts).
+    note: Option<String>,
 }
 
 impl PrepSteps {
@@ -347,7 +355,19 @@ impl PrepSteps {
                 eta_secs: Some(est[i]),
             })
             .collect();
-        Self { rep: rep.clone(), steps, est, why, cur: 0, started: std::time::Instant::now() }
+        Self {
+            rep: rep.clone(),
+            steps,
+            est,
+            why,
+            cur: 0,
+            started: std::time::Instant::now(),
+            spent: 0.0,
+            spent_est: 0.0,
+            shown: None,
+            last_rise: None,
+            note: None,
+        }
     }
     fn enter(&mut self, i: usize) {
         for (j, s) in self.steps.iter_mut().enumerate() {
@@ -357,26 +377,49 @@ impl PrepSteps {
                 s.eta_secs = Some(0.0);
             }
         }
+        if i > self.cur && self.steps[self.cur].state == "now" {
+            self.spent += self.started.elapsed().as_secs_f64();
+            self.spent_est += self.est[self.cur];
+        }
         self.steps[i].state = "now".into();
         self.cur = i;
         self.started = std::time::Instant::now();
-        self.progress(0.0, "");
+        self.progress_inner(0.0, "", true);
     }
     /// Progress within the current step; `stage` = the job list text ("" keeps it).
     fn progress(&mut self, f: f64, stage: &str) {
+        self.progress_inner(f, stage, false)
+    }
+    fn progress_inner(&mut self, f: f64, stage: &str, new_step: bool) {
         let i = self.cur;
         let el = self.started.elapsed().as_secs_f64();
-        let eta = if f > 0.03 { el * (1.0 - f) / f } else { (self.est[i] - el).max(1.0) };
+        let live = |s: &jobs::JobStep| s.state != "skipped";
+        let total: f64 = self.steps.iter().enumerate().filter(|(_, s)| live(s)).map(|(j, _)| self.est[j]).sum();
+        let done: f64 = self.steps.iter().enumerate().filter(|(j, s)| live(s) && *j < i).map(|(j, _)| self.est[j]).sum();
+        let rest: f64 = self.steps.iter().enumerate().filter(|(j, s)| live(s) && *j > i).map(|(j, _)| self.est[j]).sum();
+        // Speed so far vs the estimates, weighted by step size.
+        let ratio = ((self.spent + el) / (self.spent_est + self.est[i] * f).max(1.0)).clamp(0.5, 3.0);
+        let ratio = if self.spent_est + self.est[i] * f < 5.0 { 1.0 } else { ratio };
+        let cur_left = if f > 0.03 { el * (1.0 - f) / f } else { (self.est[i] * ratio - el).max(1.0) };
+        let raw = cur_left + rest * ratio;
+        let (eta, note) = smooth_eta(self.shown, self.last_rise, raw, new_step);
+        if let Some(n) = note {
+            self.note = n.then(|| self.steps[i].label.clone());
+        }
+        if self.shown.is_some_and(|(v, _)| eta > v) {
+            self.last_rise = Some(std::time::Instant::now());
+        }
+        self.shown = Some((eta, std::time::Instant::now()));
         self.steps[i].progress = f;
-        self.steps[i].eta_secs = Some(eta);
-        let live = |j: usize, s: &jobs::JobStep| s.state != "skipped" && j > i;
-        let rest: f64 = self.steps.iter().enumerate().filter(|(j, s)| live(*j, s)).map(|(j, _)| self.est[j]).sum();
-        let total: f64 = self.steps.iter().enumerate().filter(|(_, s)| s.state != "skipped").map(|(j, _)| self.est[j]).sum();
-        let done: f64 = self.steps.iter().enumerate().filter(|(j, s)| s.state != "skipped" && *j < i).map(|(j, _)| self.est[j]).sum();
+        self.steps[i].eta_secs = None;
         let overall = (done + self.est[i] * f) / total.max(1.0);
         let stage = if stage.is_empty() { self.rep_stage() } else { stage.to_string() };
-        self.rep.update(overall.min(0.99), &stage, None, Some(eta + rest));
-        self.rep.set_steps(self.steps.clone(), self.why.clone());
+        self.rep.update(overall.min(0.99), &stage, None, Some(eta));
+        let why = match (&self.why, &self.note) {
+            (w, Some(n)) => Some(format!("{}|slower:{n}", w.clone().unwrap_or_default())),
+            (w, None) => w.clone(),
+        };
+        self.rep.set_steps(self.steps.clone(), why);
     }
     fn rep_stage(&self) -> String {
         match self.cur {
@@ -387,6 +430,33 @@ impl PrepSteps {
         }
         .into()
     }
+}
+
+/// One steady "time left": counts down between updates, moves 20 % of the
+/// way to the new raw estimate each update, and rises by at most 10 % at once
+/// (and at most every 10 s), unless a new, slower step starts. Returns the
+/// value and Some(true) when a slower step raised it (Some(false) clears the
+/// note when a new step starts without raising it).
+fn smooth_eta(
+    shown: Option<(f64, std::time::Instant)>,
+    last_rise: Option<std::time::Instant>,
+    raw: f64,
+    new_step: bool,
+) -> (f64, Option<bool>) {
+    let Some((v, at)) = shown else { return (raw.max(0.0), None) };
+    let ticking = (v - at.elapsed().as_secs_f64()).max(0.0);
+    if new_step {
+        if raw > ticking * 1.1 + 5.0 {
+            return (raw, Some(true));
+        }
+        return (ticking.min(raw.max(0.0)), Some(false));
+    }
+    let target = ticking + 0.2 * (raw - ticking);
+    if target <= ticking {
+        return (target.max(0.0), None);
+    }
+    let may_rise = last_rise.is_none_or(|t| t.elapsed().as_secs_f64() >= 10.0);
+    if may_rise { (target.min(ticking * 1.1), None) } else { (ticking, None) }
 }
 
 /// Runs `work` while a ticker moves the current step along its estimate (steps
@@ -1020,6 +1090,12 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
     let title = format!("Calibrating - {}", req.venue_name);
     let id = req.id.clone();
     let queue_key = id.clone();
+    // A new calibration (e.g. a lens picked while one runs) replaces the old one.
+    for j in state.queue.list() {
+        if j.match_id == id && j.kind == "calibrate" && matches!(j.status, jobs::Status::Queued | jobs::Status::Running) {
+            state.queue.cancel(&app, j.id);
+        }
+    }
     let job = state.queue.push(
         &app,
         &queue_key,
@@ -1033,8 +1109,8 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 .as_ref()
                 .map(|s| (s.start, (tl.duration() - s.end).max(0.0)))
                 .unwrap_or((0.0, 0.0));
-            // Lenses: chosen by hand, or detected per camera (metadata, else
-            // by calibration quality).
+            // Lenses: chosen by hand, or automatic per camera (metadata,
+            // else iPhone 13 1x).
             let p0 = m.prepared.as_ref().expect("prepared");
             let manual_info = |c: &LensChoice| panorama_core::project::LensInfo {
                 summary: c
@@ -1056,51 +1132,14 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                     (a.clone(), b.clone(), [manual_info(a), manual_info(b)])
                 } else {
                     rep.update(0.02, "Identifying the phones and lenses", None, None);
-                    let (l3, r3) = (l.clone(), r.clone());
-                    let (ss, se) = (tl.to_left(skip_start), skip_end);
-                    let cancel = rep.cancel.clone();
-                    let mut cal = |lp: &panorama_core::reco_core::calibration::CameraParams,
-                                   rp: &panorama_core::reco_core::calibration::CameraParams,
-                                   frames: usize| {
-                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                            return None;
-                        }
-                        calibrate::calibrate(&calibrate::CalibrateRequest {
-                            left: l3.clone(),
-                            right: r3.clone(),
-                            left_lens: lp.clone(),
-                            right_lens: rp.clone(),
-                            sync_offset_frames: tl.offset_frames,
-                            num_frames: frames,
-                            skip_start_secs: ss,
-                            skip_end_secs: se,
-                            field_roi: None,
-                        })
-                        .ok()
-                        .map(|o| (o.confidence, o.total_matches, o.mean_error_px))
-                    };
-                    let rep2 = rep.clone();
-                    let mut steps = 0.0f64;
-                    let det = panorama_core::lensdetect::detect(
-                        &panorama_core::lensdetect::DetectInput {
-                            left_originals: &m.left_files,
-                            right_originals: &m.right_files,
-                            left: &l,
-                            right: &r,
-                            width: p0.target.width,
-                            height: p0.target.height,
-                            left_duration: p0.left.info.duration,
-                            right_duration: p0.right.info.duration,
-                        },
-                        &mut cal,
-                        |s| {
-                            steps += 1.0;
-                            rep2.update((0.02 + steps * 0.05).min(0.45), s, None, None);
-                        },
+                    // Automatic: phone model from the file, else iPhone 13 1x.
+                    // Never guessed from calibration scores.
+                    let det = panorama_core::lensdetect::automatic(
+                        &m.left_files,
+                        &m.right_files,
+                        p0.target.width,
+                        p0.target.height,
                     )?;
-                    if rep.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        anyhow::bail!("cancelled");
-                    }
                     for (side, d) in ["left", "right"].iter().zip(det.iter()) {
                         log::info!("lens {side}: {} [{:?}]", d.summary(), d.camera.model);
                     }
@@ -1192,6 +1231,7 @@ fn start_calibration(app: AppHandle, state: State<AppState>, req: CalibrateReq) 
                 framing_confirmed: false,
                 updated: now(),
                 lens_info: Some(lens_info),
+                lens_reset: false,
                 projection: None,
                 panini: 1.0,
                 manual_frame: None,
@@ -2855,4 +2895,27 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Panorama Studio");
+}
+
+#[cfg(test)]
+mod eta_tests {
+    use super::smooth_eta;
+    use std::time::Instant;
+
+    #[test]
+    fn time_left_is_steady() {
+        let now = Instant::now();
+        // Rises at most ~10 % at once.
+        let (v, n) = smooth_eta(Some((100.0, now)), None, 200.0, false);
+        assert!(v <= 110.0 + 1e-6 && n.is_none(), "{v}");
+        // ...and not again within 10 s.
+        let (v, _) = smooth_eta(Some((100.0, now)), Some(now), 200.0, false);
+        assert!(v <= 100.0 + 1e-6, "{v}");
+        // Drops smoothly (20 % of the way), not in one jump.
+        let (v, _) = smooth_eta(Some((100.0, now)), None, 50.0, false);
+        assert!((v - 90.0).abs() < 0.5, "{v}");
+        // A new, slower step may raise it, with a note.
+        let (v, n) = smooth_eta(Some((100.0, now)), None, 200.0, true);
+        assert!((v - 200.0).abs() < 1e-6 && n == Some(true), "{v}");
+    }
 }

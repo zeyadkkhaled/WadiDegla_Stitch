@@ -271,6 +271,12 @@ enum Cmd {
     },
     /// List working H.264 encoders.
     Encoders,
+    /// Set lenses guessed by older betas back to automatic in a venue file.
+    MigrateVenue {
+        input: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// End-to-end check over pair folders -> markdown report.
     RunAll {
         /// Folders with left/right videos (names containing "left"/"right").
@@ -982,6 +988,16 @@ fn main() -> Result<()> {
             for (t, n) in export::black_border_check(&video, samples)? {
                 println!("t={t:8.1}s  black border pixels: {n}");
             }
+        }
+        Cmd::MigrateVenue { input, output } => {
+            let mut v: panorama_core::project::Venue = serde_json::from_slice(&std::fs::read(&input)?)?;
+            let show = |v: &panorama_core::project::Venue| {
+                v.lens_info.as_ref().map(|i| format!("{:?} / {:?}", i[0].source, i[1].source)).unwrap_or_default()
+            };
+            let before = show(&v);
+            let changed = v.migrate_auto_lenses();
+            println!("{}: {before} -> {} (changed: {changed}, calibration kept: {})", v.name, show(&v), v.calibration.is_some());
+            panorama_core::project::write_json(&output, &v)?;
         }
         Cmd::Encoders => {
             for e in media::available_h264_encoders() {

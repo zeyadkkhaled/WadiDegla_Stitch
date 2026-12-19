@@ -41,7 +41,9 @@ export default function MatchPage({ id, initialStep }: { id: string; initialStep
 
   if (!m) return error ? <ErrorBox message={error} /> : <Spinner />;
 
-  const ready = [true, !!m.sync, !!m.venue_id, !!m.venue_id, !!m.venue_id];
+  // Sync can be opened while preparing runs (the job keeps going, its progress shows above).
+  const preparing = running?.kind === "prepare";
+  const ready = [true, !!m.sync || preparing, !!m.venue_id, !!m.venue_id, !!m.venue_id];
 
   return (
     <div className="space-y-5">
@@ -93,7 +95,7 @@ export default function MatchPage({ id, initialStep }: { id: string; initialStep
         <div className="card">
           <div className="mb-2 flex items-center justify-between text-sm">
             <GazelleLoader label={running.title} size={28} />
-            <span className="text-muted">{running.stage}</span>
+            {running.kind !== "prepare" && <span className="text-muted">{running.stage}</span>}
           </div>
           {running.kind === "prepare" && running.steps?.length ? <PrepareProgress job={running} /> : <ProgressBar value={running.progress} />}
           <div className="mt-2 text-xs text-muted">{t.sync.preparing}</div>

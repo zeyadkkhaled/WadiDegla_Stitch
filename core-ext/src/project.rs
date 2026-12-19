@@ -87,6 +87,10 @@ pub struct Venue {
     /// Projection alert closed by the user: (projection, severity then).
     #[serde(default)]
     pub alert_dismissed: Option<(crate::frame::Projection, f32)>,
+    /// A lens guessed by an older beta was set back to automatic: the venue
+    /// must be calibrated again (the app starts it on the Venue step).
+    #[serde(default)]
+    pub lens_reset: bool,
 }
 
 fn default_panini() -> f32 {
@@ -115,6 +119,32 @@ fn default_true() -> bool {
 }
 
 impl Venue {
+    /// v0.4.0 betas could store a lens guessed from calibration scores
+    /// (source "auto"). Set those sides back to automatic and drop the
+    /// calibration made with them; lenses picked by hand are kept.
+    /// Returns true when something changed.
+    pub fn migrate_auto_lenses(&mut self) -> bool {
+        let Some(info) = self.lens_info.as_mut() else { return false };
+        let mut changed = false;
+        for (i, li) in info.iter_mut().enumerate() {
+            if li.source == crate::lensdetect::LensSource::Auto {
+                *li = LensInfo { summary: "automatic".into(), source: crate::lensdetect::LensSource::Fallback, confidence: 0.0, camera_model: li.camera_model.clone() };
+                if i == 0 {
+                    self.left_lens = None;
+                } else {
+                    self.right_lens = None;
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.calibration = None;
+            self.full_pitch_views.clear();
+            self.lens_reset = true;
+        }
+        changed
+    }
+
     /// Compute (and cache) the full-pitch view for an output size according
     /// to the venue's framing settings.
     pub fn resolve_view(&mut self, w: u32, h: u32) -> anyhow::Result<FullPitchView> {
@@ -522,7 +552,12 @@ impl Library {
 
     /// Load a venue.
     pub fn load_venue(&self, id: &str) -> Result<Venue> {
-        read_json(&self.root.join("venues").join(format!("{id}.json")))
+        let mut v: Venue = read_json(&self.root.join("venues").join(format!("{id}.json")))?;
+        if v.migrate_auto_lenses() {
+            log::info!("venue {}: guessed lens set back to automatic", v.id);
+            self.save_venue(&v)?;
+        }
+        Ok(v)
     }
 
     /// All venues.
@@ -531,7 +566,14 @@ impl Library {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| read_json(&e.path()).ok())
+            .filter_map(|e| read_json::<Venue>(&e.path()).ok())
+            .map(|mut v| {
+                if v.migrate_auto_lenses() {
+                    log::info!("venue {}: guessed lens set back to automatic", v.id);
+                    let _ = self.save_venue(&v);
+                }
+                v
+            })
             .collect();
         v.sort_by(|a: &Venue, b| a.name.cmp(&b.name));
         v
@@ -569,6 +611,27 @@ pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guessed_lens_goes_back_to_automatic() {
+        let mut v: Venue = serde_json::from_value(serde_json::json!({
+            "id": "home-ground", "name": "Home ground",
+            "left_lens": null, "right_lens": null,
+            "calibration": null, "field_roi": null, "video_size": [1920, 1080],
+            "updated": "2026-12-01T00:00:00Z",
+            "lens_info": [
+                {"summary": "best match Samsung Galaxy S23 Ultra, 1x (auto-detected, 84 % confidence)", "source": "auto", "confidence": 0.84, "camera_model": null},
+                {"summary": "iPhone 13, 1x (chosen by hand)", "source": "manual", "confidence": 1.0, "camera_model": null}
+            ]
+        }))
+        .unwrap();
+        assert!(v.migrate_auto_lenses());
+        let info = v.lens_info.as_ref().unwrap();
+        assert_eq!(info[0].source, crate::lensdetect::LensSource::Fallback);
+        assert_eq!(info[1].source, crate::lensdetect::LensSource::Manual);
+        assert!(v.lens_reset && v.calibration.is_none());
+        assert!(!v.migrate_auto_lenses(), "second run changes nothing");
+    }
 
     #[test]
     fn slugs() {
