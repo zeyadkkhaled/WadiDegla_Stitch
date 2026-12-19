@@ -339,6 +339,40 @@ pub fn suggest_from_signals(l: &Signals, r: &Signals) -> Suggestion {
     }
 }
 
+/// Where a preview of `len` seconds should start: the first time at or after `from`
+/// inside `lo..hi` that lies in the steady part and clear of bumps / re-aims (1 s
+/// margin); if there is none, the start of the longest clear stretch.
+pub fn steady_point(sug: &Suggestion, from: f64, len: f64, lo: f64, hi: f64) -> f64 {
+    let s_lo = lo.max(sug.stable_from.min(hi));
+    let s_hi = if sug.stable_until > s_lo { hi.min(sug.stable_until) } else { hi };
+    // Clear stretches between camera-motion events.
+    let mut ev: Vec<(f64, f64)> = sug.events.iter().map(|e| (e.0 - 1.0, e.1 + 1.0)).collect();
+    ev.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut gaps = Vec::new();
+    let mut cur = s_lo;
+    for (a, b) in ev {
+        if a > cur {
+            gaps.push((cur, a.min(s_hi)));
+        }
+        cur = cur.max(b);
+        if cur >= s_hi {
+            break;
+        }
+    }
+    if cur < s_hi {
+        gaps.push((cur, s_hi));
+    }
+    gaps.retain(|g| g.1 > g.0);
+    let from = from.max(s_lo);
+    if let Some(g) = gaps.iter().find(|g| g.1 - from.max(g.0) >= len) {
+        return from.max(g.0);
+    }
+    gaps.iter()
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+        .map(|g| g.0)
+        .unwrap_or(from.clamp(lo, hi))
+}
+
 /// mm:ss / h:mm:ss.
 pub fn fmt_t(t: f64) -> String {
     let s = t.max(0.0).round() as u64;
@@ -346,6 +380,25 @@ pub fn fmt_t(t: f64) -> String {
         format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
     } else {
         format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+#[cfg(test)]
+mod steady_tests {
+    use super::*;
+    fn sug(events: Vec<(f64, f64, bool)>) -> Suggestion {
+        Suggestion { stable_from: 20.0, stable_until: 5000.0, start: 25.0, end: 5000.0, half_time: None, confidence: 1.0, explanation: String::new(), activity: vec![], events }
+    }
+    #[test]
+    fn skips_unstable_start_and_bumps() {
+        // Unstable until 20 s: never start at 0.
+        assert_eq!(steady_point(&sug(vec![]), 0.0, 60.0, 0.0, 5000.0), 20.0);
+        // Bump at 30-33 s: a 60 s preview from 25 s starts after it (+1 s margin).
+        assert_eq!(steady_point(&sug(vec![(30.0, 33.0, false)]), 25.0, 60.0, 0.0, 5000.0), 34.0);
+        // A short gap before a re-aim is skipped too.
+        assert_eq!(steady_point(&sug(vec![(50.0, 52.0, true), (100.0, 101.0, false)]), 25.0, 60.0, 0.0, 5000.0), 102.0);
+        // Nothing long enough: the longest clear stretch.
+        assert_eq!(steady_point(&sug(vec![(40.0, 41.0, false)]), 25.0, 60.0, 0.0, 90.0), 42.0);
     }
 }
 

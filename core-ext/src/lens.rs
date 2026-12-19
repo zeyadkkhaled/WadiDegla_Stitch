@@ -74,6 +74,72 @@ pub fn search(query: &str, video_w: u32, video_h: u32) -> Vec<LensCandidate> {
         .collect()
 }
 
+/// One phone + lens in the picker (the profile closest to the video size).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogEntry {
+    /// "Apple", "Samsung", ...
+    pub brand: String,
+    /// "iPhone 14 Pro", ...
+    pub model: String,
+    /// "main" (1x) | "ultra" (0.5x ultra-wide) | "tele" | "other".
+    pub kind: String,
+    /// Profile to load.
+    pub candidate: LensCandidate,
+}
+
+/// Lens kind from the profile's lens text.
+pub fn lens_kind(lens: &str) -> &'static str {
+    let l = lens.to_lowercase();
+    // "14mm", "23mm (4k)": 35 mm-equivalent focal length.
+    if let Some(i) = l.find("mm") {
+        let num: String = l[..i].chars().rev().take_while(|c| c.is_ascii_digit() || *c == '.').collect::<Vec<_>>().into_iter().rev().collect();
+        if let Ok(f) = num.parse::<f32>() {
+            return if f <= 17.0 { "ultra" } else if f <= 35.0 { "main" } else { "tele" };
+        }
+    }
+    if l.contains("ultra") || l.contains("0.5") || l.contains("0,5") || l.contains(" uw") || l.starts_with("uw") {
+        "ultra"
+    } else if l.contains("tele") || l.contains("2x") || l.contains("3x") || l.contains("5x") || l.contains("zoom") {
+        "tele"
+    } else if l.is_empty() || l.contains("main") || l.contains("wide") || l.contains("1x") || l.contains("default") || l.contains("standard") {
+        "main"
+    } else {
+        "other"
+    }
+}
+
+/// The whole database as brand -> model -> lens, one profile per phone + lens
+/// (exact video size first, then same aspect ratio, then the largest).
+pub fn catalog(video_w: u32, video_h: u32) -> Vec<CatalogEntry> {
+    let rank = |c: &LensCandidate| -> (u8, i64) {
+        let exact = c.width == video_w && c.height == video_h;
+        let aspect = video_h > 0 && c.height > 0 && ((c.width as f64 / c.height as f64) - (video_w as f64 / video_h as f64)).abs() < 0.05;
+        (if exact { 0 } else if aspect { 1 } else { 2 }, -((c.width as i64) * (c.height as i64)))
+    };
+    let mut best: std::collections::BTreeMap<(String, String), LensCandidate> = Default::default();
+    for s in LensDatabase::embedded().iter_profiles() {
+        let c: LensCandidate = s.into();
+        let key = (c.camera.clone(), c.lens.clone());
+        match best.get(&key) {
+            Some(old) if rank(old) <= rank(&c) => {}
+            _ => {
+                best.insert(key, c);
+            }
+        }
+    }
+    best.into_values()
+        .map(|c| {
+            let (brand, model) = c.camera.split_once(' ').unwrap_or((c.camera.as_str(), ""));
+            CatalogEntry {
+                brand: brand.to_string(),
+                model: model.to_string(),
+                kind: lens_kind(&c.lens).to_string(),
+                candidate: c.clone(),
+            }
+        })
+        .collect()
+}
+
 /// Number of profiles in the embedded database.
 pub fn database_size() -> usize {
     LensDatabase::embedded().len()
@@ -267,6 +333,24 @@ pub fn load_profile_file(path: &Path, video_w: u32, video_h: u32) -> Result<Lens
         candidate: None,
         params: scale_to(&p, video_w, video_h),
     })
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    #[test]
+    fn catalog_covers_brands() {
+        let c = super::catalog(3840, 2160);
+        let mut brands: Vec<_> = c.iter().map(|e| e.brand.clone()).collect();
+        brands.sort();
+        brands.dedup();
+        let kinds = |k: &str| c.iter().filter(|e| e.kind == k).count();
+        println!("catalog: {} phone+lens entries, {} brands ({:?}...), main {}, ultra {}, tele {}, other {}",
+            c.len(), brands.len(), &brands[..brands.len().min(8)], kinds("main"), kinds("ultra"), kinds("tele"), kinds("other"));
+        assert_eq!(super::lens_kind("14mm (Open Gate)"), "ultra");
+        assert_eq!(super::lens_kind("23mm"), "main");
+        assert_eq!(super::lens_kind("230mm (4k)"), "tele");
+        assert!(brands.len() > 1, "more than one brand");
+    }
 }
 
 #[cfg(test)]

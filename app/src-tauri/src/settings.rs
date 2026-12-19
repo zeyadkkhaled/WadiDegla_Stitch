@@ -42,6 +42,14 @@ pub struct Settings {
     pub design: String,
     /// Guided tours already finished or skipped ("main", "videos", "sync", ...).
     pub tours_seen: Vec<String>,
+    /// System notification when a long job finishes or fails.
+    pub notify_done: bool,
+    /// ... with a sound.
+    pub notify_sound: bool,
+    /// The Mac notification-permission explanation was shown.
+    pub notify_asked: bool,
+    /// Recently picked lens preset ids (newest first).
+    pub recent_lenses: Vec<String>,
 }
 
 impl Default for Settings {
@@ -75,6 +83,10 @@ impl Default for Settings {
             theme: "dark".into(),
             design: "floodlight".into(),
             tours_seen: Vec::new(),
+            notify_done: true,
+            notify_sound: true,
+            notify_asked: false,
+            recent_lenses: Vec::new(),
         }
     }
 }

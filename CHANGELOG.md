@@ -3,6 +3,20 @@
 Release notes shown in the app's "What's new" dialog come from the matching
 section below (`## 0.1.1`, ...).
 
+## 0.4.0-beta.1
+
+- **Fix sync by hand:** in the Sync step, "Fix sync by hand" shows both videos side by side, each with its own
+  scrubber, frame buttons, arrow keys and a small sound waveform. Pause both on the same moment (a clap, the
+  kick-off whistle) and click "These are the same moment". It opens by itself when the sound match is weak.
+- **Notifications:** a notification with a sound when preparing or exporting finishes or fails (and calibration,
+  if it took longer than 30 s). The taskbar button flashes / the Dock icon bounces; clicking the notification
+  brings the app forward on that match. Turn it off in Settings. On a Mac the app asks for permission first.
+- **Clear progress while preparing:** the steps in plain words with time left for each, plus one line on why
+  converting is needed and tips to make it faster next time.
+- **Phone and lens picker:** each camera's phone is shown clearly in Venue; pick Brand, Model and Lens (or
+  search), with recently used phones at the top. Changing it calibrates again automatically.
+- **Previews start on a steady part** of the video, skipping camera bumps; you can move the start by hand.
+
 ## 0.3.9-beta.3
 
 - **Mac (Apple chip): Core ML now really runs Broadcast's AI.** In beta.1 Core ML started but the last step of

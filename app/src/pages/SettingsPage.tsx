@@ -11,6 +11,7 @@ export default function SettingsPage() {
   const { settings, reloadSettings, go, startTour, resetStepTours } = useStore();
   const [s, setS] = useState<Settings | null>(settings);
   const [msg, setMsg] = useState<string | null>(null);
+
   const [error, setError] = useState<string | null>(null);
   const [checks, setChecks] = useState<CheckItem[] | null>(null);
   const [checking, setChecking] = useState(false);
@@ -109,6 +110,18 @@ export default function SettingsPage() {
             <span className="block text-xs text-muted">{t.settings.keepWorkHelp}</span>
           </span>
         </label>
+      </Section>
+      <Section title={t.notify.title}>
+        <div className="space-y-2 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={s.notify_done !== false} onChange={(e) => setS({ ...s, notify_done: e.target.checked })} />
+            {t.notify.done}
+          </label>
+          <label className="flex items-center gap-2 pl-6">
+            <input type="checkbox" disabled={s.notify_done === false} checked={s.notify_sound !== false} onChange={(e) => setS({ ...s, notify_sound: e.target.checked })} />
+            {t.notify.sound}
+          </label>
+        </div>
       </Section>
       <Section title="Updates">
         <div className="flex items-end gap-4">

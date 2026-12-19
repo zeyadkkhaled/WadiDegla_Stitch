@@ -28,6 +28,7 @@ import AboutPage from "./pages/AboutPage";
 import HomePage from "./pages/HomePage";
 import TipsPage from "./pages/TipsPage";
 import UpdateDialog from "./components/UpdateDialog";
+import AppPrompts from "./components/AppPrompts";
 
 function NavItem({
   label,
@@ -321,6 +322,7 @@ export default function App() {
       {update && !tour && (
         <UpdateDialog info={update} onClose={() => setUpdate(null)} />
       )}
+      <AppPrompts />
       {tour && !splash && (
         <Tour key={tour} steps={tourSteps(tour)} onDone={tourDone} />
       )}

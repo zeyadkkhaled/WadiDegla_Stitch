@@ -10,6 +10,7 @@ import {
   type Follow,
   type MatchProject,
   type Speed,
+  steadyPoint,
 } from "../api";
 import { t } from "../strings";
 import { useStore, useStepTour } from "../store";
@@ -104,7 +105,13 @@ export default function StepExport({ m }: { m: MatchProject }) {
     return [cw, Math.round((cw * 1080) / 3840 / 2) * 2];
   }, [fullSize, customW]);
 
+  // Previews start on a steady part (clear of bumps), unless moved by hand.
+  const seg0 = m.segments[0] ?? { start: 0, end: Infinity };
+  const [previewAt, setPreviewAt] = useState<number | null>(null);
+  const [movePreview, setMovePreview] = useState(false);
+  const autoAt = steadyPoint(m.suggestion, seg0.start, 60, seg0.start, seg0.end);
   const opts = (preview: number | null, only?: "broadcast") => ({
+    preview_at: preview ? previewAt : null,
     id: m.id,
     full_pitch: only ? false : full,
     broadcast: only ? true : bc,
@@ -465,6 +472,24 @@ export default function StepExport({ m }: { m: MatchProject }) {
       </Section>
 
       {error && <ErrorBox message={error} onClose={() => setError(null)} />}
+      <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted">
+        <span>{(previewAt === null ? t.export.previewFrom : t.export.previewFromSet).replace("{t}", fmtTime(previewAt ?? autoAt))}</span>
+        <button className="underline hover:text-ink" onClick={() => setMovePreview((v) => !v)}>{t.export.previewMove}</button>
+        {previewAt !== null && (
+          <button className="underline hover:text-ink" onClick={() => setPreviewAt(null)}>{t.export.previewAuto}</button>
+        )}
+        {movePreview && (
+          <input
+            type="range"
+            className="w-64 accent-[var(--accent)]"
+            min={seg0.start}
+            max={Number.isFinite(seg0.end) ? Math.max(seg0.start, seg0.end - 30) : seg0.start + 3600}
+            step={1}
+            value={previewAt ?? autoAt}
+            onChange={(e) => setPreviewAt(Number(e.target.value))}
+          />
+        )}
+      </div>
       <div className="flex justify-end gap-2">
         <button
           className="btn"

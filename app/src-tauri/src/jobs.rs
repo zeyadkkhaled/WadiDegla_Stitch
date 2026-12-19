@@ -52,6 +52,25 @@ pub struct JobInfo {
     pub details: Option<String>,
     /// Output files (exports).
     pub outputs: Vec<String>,
+    /// Plain-language steps (prepare): label, state, seconds left.
+    pub steps: Vec<JobStep>,
+    /// One plain line on why a slow step runs.
+    pub why: Option<String>,
+    /// Seconds since the job started running (set when it ends).
+    pub elapsed_secs: Option<f64>,
+}
+
+/// One step of a multi-step job.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobStep {
+    /// "Reading the videos", ...
+    pub label: String,
+    /// "todo" | "now" | "done" | "skipped".
+    pub state: String,
+    /// 0..1 within the step.
+    pub progress: f64,
+    /// Seconds left in this step (estimate).
+    pub eta_secs: Option<f64>,
 }
 
 /// Progress reporter handed to a running job.
@@ -76,6 +95,20 @@ impl Reporter {
             j.stage = stage.to_string();
             j.fps = fps;
             j.eta_secs = eta;
+            j.clone()
+        };
+        let _ = self.app.emit("job-update", &info);
+    }
+
+    /// Set the step list and the "why" line.
+    pub fn set_steps(&self, steps: Vec<JobStep>, why: Option<String>) {
+        let info = {
+            let mut jobs = self.queue.jobs.lock().unwrap();
+            let Some(j) = jobs.iter_mut().find(|j| j.id == self.id) else {
+                return;
+            };
+            j.steps = steps;
+            j.why = why;
             j.clone()
         };
         let _ = self.app.emit("job-update", &info);
@@ -154,6 +187,9 @@ impl Queue {
             error: None,
             details: None,
             outputs: Vec::new(),
+            steps: Vec::new(),
+            why: None,
+            elapsed_secs: None,
         };
         self.jobs.lock().unwrap().push(info.clone());
         self.cancels.lock().unwrap().insert(id, Arc::new(AtomicBool::new(false)));
@@ -176,7 +212,7 @@ impl Queue {
             removed = removed || p.len() != before;
         }
         if removed {
-            self.set_status(app, id, Status::Cancelled, None, None);
+            let _ = self.set_status(app, id, Status::Cancelled, None, None);
         }
     }
 
@@ -208,11 +244,11 @@ impl Queue {
             .any(|j| matches!(j.status, Status::Queued | Status::Running))
     }
 
-    fn set_status(&self, app: &AppHandle, id: u64, s: Status, err: Option<String>, details: Option<String>) {
+    fn set_status(&self, app: &AppHandle, id: u64, s: Status, err: Option<String>, details: Option<String>) -> Option<JobInfo> {
         let info = {
             let mut jobs = self.jobs.lock().unwrap();
             let Some(j) = jobs.iter_mut().find(|j| j.id == id) else {
-                return;
+                return None;
             };
             j.status = s;
             if s == Status::Done {
@@ -228,6 +264,7 @@ impl Queue {
             j.clone()
         };
         let _ = app.emit("job-update", &info);
+        Some(info)
     }
 }
 
@@ -254,8 +291,9 @@ fn worker(app: AppHandle, q: Arc<Queue>) {
             id,
             cancel: cancel.clone(),
         };
+        let started = std::time::Instant::now();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(rep)));
-        match res {
+        let end = match res {
             Ok(Ok(())) => q.set_status(&app, id, Status::Done, None, None),
             Ok(Err(e)) if cancel.load(Ordering::Relaxed) || e.to_string().contains("cancelled") => {
                 q.set_status(&app, id, Status::Cancelled, None, None)
@@ -285,6 +323,10 @@ fn worker(app: AppHandle, q: Arc<Queue>) {
                     Some(format!("panic: {msg}")),
                 )
             }
+        };
+        if let Some(mut info) = end {
+            info.elapsed_secs = Some(started.elapsed().as_secs_f64());
+            crate::notify::job_ended(&app, &info);
         }
     }
 }

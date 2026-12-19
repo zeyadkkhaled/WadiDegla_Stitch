@@ -36,7 +36,31 @@ export type Suggestion = {
   confidence: number;
   explanation: string;
   activity: number[];
+  /** Camera bumps / re-aims: [start, end, isReaim] (timeline s). */
+  events?: [number, number, boolean][];
 };
+
+/** Preview start: first steady moment at/after `from` that fits `len` s clear of bumps (as the Rust steady_point). */
+export function steadyPoint(sug: Suggestion | null | undefined, from: number, len: number, lo = 0, hi = Infinity): number {
+  if (!sug) return Math.max(lo, from);
+  const sLo = Math.max(lo, Math.min(sug.stable_from, hi));
+  const sHi = sug.stable_until > sLo ? Math.min(hi, sug.stable_until) : hi;
+  const ev = (sug.events ?? []).map((e) => [e[0] - 1, e[1] + 1]).sort((a, b) => a[0] - b[0]);
+  const gaps: [number, number][] = [];
+  let cur = sLo;
+  for (const [a, b] of ev) {
+    if (a > cur) gaps.push([cur, Math.min(a, sHi)]);
+    cur = Math.max(cur, b);
+    if (cur >= sHi) break;
+  }
+  if (cur < sHi) gaps.push([cur, sHi]);
+  const ok = gaps.filter((g) => g[1] > g[0]);
+  const f = Math.max(from, sLo);
+  const fit = ok.find((g) => g[1] - Math.max(f, g[0]) >= len);
+  if (fit) return Math.max(f, fit[0]);
+  const best = ok.sort((a, b) => b[1] - b[0] - (a[1] - a[0]))[0];
+  return best ? best[0] : Math.min(Math.max(from, lo), hi);
+}
 
 export type Segment = { start: number; end: number };
 
@@ -84,6 +108,7 @@ export type MatchProject = {
 
 export type LensCandidate = { camera: string; lens: string; width: number; height: number };
 export type CameraParams = { width: number; height: number; fx: number; fy: number; cx: number; cy: number; d: number[] };
+export type LensEntry = { brand: string; model: string; kind: "main" | "ultra" | "tele" | "other"; candidate: LensCandidate };
 export type LensChoice = { candidate: LensCandidate | null; params: CameraParams };
 export type FieldRoi = { left: [number, number][]; right: [number, number][] };
 export type Framing = "fit_pitch" | "no_empty" | "manual";
@@ -187,7 +212,12 @@ export type JobInfo = {
   error: string | null;
   details: string | null;
   outputs: string[];
+  steps?: JobStep[];
+  why?: string | null;
+  elapsed_secs?: number | null;
 };
+export type JobStep = { label: string; state: "todo" | "now" | "done" | "skipped"; progress: number; eta_secs: number | null };
+export type OpenTarget = { kind: "match"; id: string; step: number };
 
 export type Settings = {
   output_dir: string;
@@ -206,6 +236,10 @@ export type Settings = {
   theme: "dark" | "light";
   design?: "floodlight" | "matchday" | "pitchside";
   tours_seen?: string[];
+  notify_done?: boolean;
+  notify_sound?: boolean;
+  notify_asked?: boolean;
+  recent_lenses?: string[];
 };
 
 export type CheckItem = { name: string; ok: boolean; level: "ok" | "warn" | "error"; detail: string; advice: string | null };
@@ -270,6 +304,7 @@ export const api = {
   lensSearch: (query: string, width: number, height: number) => invoke<LensCandidate[]>("lens_search", { query, width, height }),
   lensDefault: (model: string | null, width: number, height: number) => invoke<LensChoice | null>("lens_default", { model, width, height }),
   lensChoose: (candidate: LensCandidate, width: number, height: number) => invoke<LensChoice>("lens_choose", { candidate, width, height }),
+  lensCatalog: (width: number, height: number) => invoke<LensEntry[]>("lens_catalog", { width, height }),
   listVenues: () => invoke<Venue[]>("list_venues"),
   getVenue: (id: string) => invoke<Venue>("get_venue", { id }),
   useVenue: (id: string, venueId: string) => invoke<MatchProject>("use_venue", { id, venueId }),
@@ -295,6 +330,11 @@ export const api = {
   cameraIds: (id: string) => invoke<CameraIds>("camera_ids", { id }),
   pitchEdges: (id: string) => invoke<[[number, number][], [number, number][]]>("pitch_edges", { id }),
   listJobs: () => invoke<JobInfo[]>("list_jobs"),
+  takePendingOpen: () => invoke<OpenTarget | null>("take_pending_open"),
+  sideFrame: (id: string, side: "left" | "right", t: number, width: number) =>
+    invoke<{ image: string; duration: number }>("side_frame", { id, side, t, width }),
+  audioPeaks: (id: string, side: "left" | "right", start: number, secs: number, n: number) =>
+    invoke<number[]>("audio_peaks", { id, side, start, secs, n }),
   cancelJob: (id: number) => invoke<void>("cancel_job", { id }),
   clearFinishedJobs: () => invoke<void>("clear_finished_jobs"),
   exportDiagnostics: (dest: string) => invoke<string>("export_diagnostics", { dest }),

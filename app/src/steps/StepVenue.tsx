@@ -1,61 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, errText, type CameraIds, type FieldRoi, type LensCandidate, type LensChoice, type MatchProject, type Venue } from "../api";
+import { api, errText, steadyPoint, type CameraIds, type FieldRoi, type LensChoice, type MatchProject, type Venue } from "../api";
 import { t } from "../strings";
 import { useStore, useStepTour } from "../store";
 import { ErrorBox, Section, Spinner } from "../components/ui";
 import RoiEditor from "../components/RoiEditor";
 import FramingPanel from "../components/FramingPanel";
-
-function LensPicker({
-  label,
-  value,
-  onChange,
-  width,
-  height,
-}: {
-  label: string;
-  value: LensChoice | null;
-  onChange: (c: LensChoice) => void;
-  width: number;
-  height: number;
-}) {
-  const [q, setQ] = useState("");
-  const [results, setResults] = useState<LensCandidate[]>([]);
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    const h = setTimeout(() => api.lensSearch(q, width, height).then(setResults), 150);
-    return () => clearTimeout(h);
-  }, [q, width, height]);
-  const c = value?.candidate;
-  return (
-    <div className="relative">
-      <label className="label">{label}</label>
-      <button className="input text-left" onClick={() => setOpen((o) => !o)}>
-        {c ? `${c.camera} - ${c.lens || "default"} (${c.width}x${c.height})` : "Choose..."}
-      </button>
-      {open && (
-        <div className="absolute z-20 mt-1 w-full rounded-lg border border-line bg-panel p-2 shadow-xl">
-          <input autoFocus className="input mb-2" placeholder={t.venue.search} value={q} onChange={(e) => setQ(e.target.value)} />
-          <div className="max-h-64 overflow-auto">
-            {results.map((r) => (
-              <button
-                key={`${r.camera}|${r.lens}|${r.width}x${r.height}`}
-                className="block w-full rounded px-2 py-1.5 text-left text-sm hover:bg-panel2"
-                onClick={async () => {
-                  onChange(await api.lensChoose(r, width, height));
-                  setOpen(false);
-                }}
-              >
-                {r.camera} <span className="text-muted">- {r.lens || "default"} ({r.width}x{r.height})</span>
-              </button>
-            ))}
-            {!results.length && <div className="p-2 text-sm text-muted">No profiles found.</div>}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+import LensPicker from "../components/LensPicker";
 
 export default function StepVenue({
   m,
@@ -93,6 +43,7 @@ export default function StepVenue({
   const [cams, setCams] = useState<{ left: string; right: string } | null>(null);
   const [error, setError] = useState<{ m: string; d?: string } | null>(null);
   const [starting, setStarting] = useState(false);
+  const [recal, setRecal] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const w = m.prepared?.target.width ?? 1920;
   const h = m.prepared?.target.height ?? 1080;
@@ -118,21 +69,28 @@ export default function StepVenue({
     api.cameraIds(m.id).then(setIds).catch(() => setIds(null));
   }, [m.id]);
 
-  /** What we know about one camera's lens right now. */
+  /** What we know about one camera's phone + lens right now ("low" = ask the analyst to pick). */
+  const kindOf = (lens: string) => {
+    const l = lens.toLowerCase();
+    const mm = /(\d+(?:\.\d+)?)\s*mm/.exec(l);
+    if (l.includes("ultra") || l.includes("0.5") || (mm && Number(mm[1]) <= 17)) return t.venue.kinds.ultra;
+    return t.venue.kinds.main;
+  };
   const lensText = (side: "left" | "right"): { text: string; low: boolean } => {
     const manual = side === "left" ? left : right;
     const i = side === "left" ? 0 : 1;
-    if (manual?.candidate) return { text: `${manual.candidate.camera.replace("Apple ", "")} - ${manual.candidate.lens || "default"} (chosen by hand)`, low: false };
+    if (manual?.candidate) return { text: `${manual.candidate.camera.replace("Apple ", "")} · ${kindOf(manual.candidate.lens)} (${t.venue.chosen})`, low: false };
     const info = venue?.lens_info?.[i];
-    if (info && info.source !== "manual") return { text: info.summary, low: info.source === "fallback" || (info.source === "auto" && info.confidence < 0.6) };
+    if (info && (info.source === "fallback" || (info.source === "auto" && info.confidence < 0.6))) return { text: t.venue.notSure, low: true };
+    if (info && info.source !== "manual") return { text: info.summary, low: false };
     const meta = side === "left" ? ids?.left_lens : ids?.right_lens;
     const model = side === "left" ? ids?.left.model : ids?.right.model;
-    if (meta?.candidate && model) return { text: t.venue.fromMeta.replace("{lens}", `${model}, 1x`), low: false };
+    if (meta?.candidate && model) return { text: `${model} · ${t.venue.kinds.main} (${t.venue.fromFile})`, low: false };
     return { text: `${t.venue.willDetect}${ids ? ` (${t.venue.noMeta})` : ""}`, low: false };
   };
 
   useEffect(() => {
-    const t0 = m.suggestion ? (m.suggestion.start + m.suggestion.end) / 2 : 30;
+    const t0 = steadyPoint(m.suggestion, m.suggestion ? (m.suggestion.start + m.suggestion.end) / 2 : 30, 2);
     api.cameraFrames(m.id, t0, 1000).then(setCams).catch(() => {});
     // Pitch boundary for "snap to pitch lines" (in the background).
     api.pitchEdges(m.id).then(setEdges).catch(() => setEdges([[], []]));
@@ -158,7 +116,7 @@ export default function StepVenue({
 
   const lastVenue = useMemo(() => venues.find((v) => v.id === settings?.last_venue), [venues, settings]);
 
-  const calibrate = async () => {
+  const calibrate = async (lens?: { left: LensChoice | null; right: LensChoice | null }) => {
     setError(null);
     setStarting(true);
     try {
@@ -166,8 +124,8 @@ export default function StepVenue({
         id: m.id,
         venue_name: name.trim() || "Venue",
         venue_id: venue?.id ?? null,
-        left_lens: left,
-        right_lens: right,
+        left_lens: lens ? lens.left : left,
+        right_lens: lens ? lens.right : right,
         field_roi: roi.left.length >= 3 && roi.right.length >= 3 ? roi : null,
       });
     } catch (e) {
@@ -193,6 +151,54 @@ export default function StepVenue({
           ))}
         </div>
       )}
+
+        <Section title={t.venue.lensTitle} tour="venue-lenses">
+          <p className="mb-3 text-xs text-muted">{t.venue.lensHelp}</p>
+          {recal && <p className="mb-3 text-sm text-accent">{t.venue.recalibrating}</p>}
+          <div className="space-y-2">
+            {(["left", "right"] as const).map((side) => {
+              const lt = lensText(side);
+              const manual = side === "left" ? left : right;
+              return (
+                <div key={side} className={`rounded-lg border p-3 ${lt.low ? "border-2 border-warn bg-warn/10" : "border-line"}`}>
+                  <div className="flex flex-wrap items-center gap-3 text-sm">
+                    <span className="font-semibold">{side === "left" ? t.venue.phoneLeft : t.venue.phoneRight}:</span>
+                    <span className={lt.low ? "font-medium text-warn" : ""}>{lt.text}</span>
+                    <span className="ml-auto flex gap-2">
+                      {manual && (
+                        <button className="btn btn-sm" onClick={() => (side === "left" ? setLeft(null) : setRight(null))}>
+                          {t.venue.useAuto}
+                        </button>
+                      )}
+                      <button className="btn btn-sm" onClick={() => setEditing(editing === side ? null : side)}>
+                        {t.venue.change}
+                      </button>
+                    </span>
+                  </div>
+                  {editing === side && (
+                    <div className="mt-3 max-w-xl">
+                      <LensPicker
+                        width={w}
+                        height={h}
+                        onPick={(c) => {
+                          const next = side === "left" ? { left: c, right } : { left, right: c };
+                          setLeft(next.left);
+                          setRight(next.right);
+                          setEditing(null);
+                          // Already calibrated: calibrate again with the new lens right away.
+                          if (venue && venue.id === m.venue_id) {
+                            setRecal(true);
+                            calibrate(next);
+                          }
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </Section>
 
       {mode === "reuse" && venues.length > 0 && (
         <Section title={t.venue.reuse}>
@@ -222,53 +228,11 @@ export default function StepVenue({
 
       {mode === "new" && (
         <>
-          <Section title={t.venue.lensTitle} tour="venue-lenses">
-            <div className="mb-3 max-w-sm">
-              <label className="label">{t.venue.name}</label>
-              <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
-            </div>
-            <p className="mb-3 text-xs text-muted">{t.venue.lensHelp}</p>
-            <div className="space-y-2">
-              {(["left", "right"] as const).map((side) => {
-                const lt = lensText(side);
-                const manual = side === "left" ? left : right;
-                return (
-                  <div key={side} className="rounded-lg border border-line p-3">
-                    <div className="flex flex-wrap items-center gap-3 text-sm">
-                      <span className="w-12 font-semibold">{side === "left" ? t.venue.left : t.venue.right}</span>
-                      <span className={lt.low ? "text-warn" : ""}>{lt.text}</span>
-                      <span className="ml-auto flex gap-2">
-                        {manual && (
-                          <button className="btn btn-sm" onClick={() => (side === "left" ? setLeft(null) : setRight(null))}>
-                            {t.venue.useAuto}
-                          </button>
-                        )}
-                        <button className="btn btn-sm" onClick={() => setEditing(editing === side ? null : side)}>
-                          {t.venue.change}
-                        </button>
-                      </span>
-                    </div>
-                    {lt.low && <div className="mt-1 text-xs text-warn">{t.venue.lowConfidence}</div>}
-                    {editing === side && (
-                      <div className="mt-3 max-w-xl">
-                        <LensPicker
-                          label={side === "left" ? t.venue.lensLeft : t.venue.lensRight}
-                          value={manual}
-                          onChange={(c) => {
-                            if (side === "left") setLeft(c);
-                            else setRight(c);
-                            setEditing(null);
-                          }}
-                          width={w}
-                          height={h}
-                        />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </Section>
+          <div className="max-w-sm">
+            <label className="label">{t.venue.name}</label>
+            <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+
 
 
 
@@ -320,7 +284,7 @@ export default function StepVenue({
           </Section>
 
           <div className="flex justify-end">
-            <button data-tour="venue-calibrate" className="btn btn-primary" disabled={busy || starting} onClick={calibrate}>
+            <button data-tour="venue-calibrate" className="btn btn-primary" disabled={busy || starting} onClick={() => calibrate()}>
               {(busy || starting) && <Spinner />} {t.venue.calibrate}
             </button>
           </div>
@@ -382,7 +346,7 @@ export default function StepVenue({
       )}
 
       {m.venue_id && !busy && venue && venue.id === m.venue_id && (
-        <FramingPanel key={framingKey} matchId={m.id} venue={venue} onChange={setVenue} start={m.suggestion?.start ?? 0} />
+        <FramingPanel key={framingKey} matchId={m.id} venue={venue} onChange={setVenue} start={steadyPoint(m.suggestion, m.suggestion?.start ?? 0, 10)} />
       )}
 
       <div className="flex justify-end">

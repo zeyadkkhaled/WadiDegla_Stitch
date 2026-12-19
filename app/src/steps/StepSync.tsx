@@ -1,8 +1,9 @@
 import { useStepTour } from "../store";
 import { useEffect, useState } from "react";
-import { api, errText, fmtTime, type MatchProject } from "../api";
+import { api, errText, fmtTime, steadyPoint, type MatchProject } from "../api";
 import { t } from "../strings";
 import { Confidence, ErrorBox, Section, Spinner } from "../components/ui";
+import ManualSync from "../components/ManualSync";
 
 export default function StepSync({
   m,
@@ -21,7 +22,7 @@ export default function StepSync({
   const s = m.sync;
   const offset = m.sync_override ?? s?.offset_frames ?? 0;
   const fps = s?.fps ?? 30;
-  const [time, setTime] = useState<number>(m.suggestion ? (m.suggestion.start + m.suggestion.end) / 2 : 60);
+  const [time, setTime] = useState<number>(steadyPoint(m.suggestion, m.suggestion ? (m.suggestion.start + m.suggestion.end) / 2 : 60, 2));
   const [frames, setFrames] = useState<{ left: string; right: string; duration: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +32,10 @@ export default function StepSync({
   const spread = offs.length > 1 ? Math.max(...offs) - Math.min(...offs) : 0;
   const notSame = !!s && s.confidence < 0.2 && spread > 60;
   const weak = !!s && s.confidence < 0.4 && m.sync_override === null;
+  // 40-70 %: gentle hint. Below 40 %: the manual view opens by itself.
+  const unsure = !!s && s.confidence >= 0.4 && s.confidence < 0.7 && m.sync_override === null;
+  const [manual, setManual] = useState(weak);
+  const [setByHand, setSetByHand] = useState(false);
 
   useEffect(() => {
     if (!s) return;
@@ -50,6 +55,9 @@ export default function StepSync({
   }, [m.id, time, offset, s]);
 
   if (!s) return busy ? null : <ErrorBox message="The videos are not prepared yet." />;
+
+  const skipL = Math.max(-offset, 0) / fps;
+  const skipR = Math.max(offset, 0) / fps;
 
   const nudge = async (d: number) => {
     try {
@@ -72,7 +80,32 @@ export default function StepSync({
           )}
         </div>
       )}
-      {weak && (
+      {!manual && (
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-sm text-muted">{unsure ? t.sync.hint : setByHand ? t.sync.sameMomentDone : ""}</span>
+          <button className={`btn btn-sm shrink-0 ${unsure ? "btn-primary" : ""}`} onClick={() => setManual(true)}>
+            {t.sync.byHand}
+          </button>
+        </div>
+      )}
+      {manual && (
+        <ManualSync
+          id={m.id}
+          fps={fps}
+          leftStart={time + skipL}
+          rightStart={time + skipR}
+          warn={s.confidence < 0.4 && !notSame ? t.sync.notSameMatch : null}
+          onClose={() => setManual(false)}
+          onSet={async (off, tl) => {
+            const nm = await api.setSyncOverride(m.id, off);
+            onChange(nm);
+            setTime(Math.max(0, tl - Math.max(-off, 0) / fps));
+            setSetByHand(true);
+            setManual(false);
+          }}
+        />
+      )}
+      {weak && !manual && (
         <div className="rounded-lg border-2 border-warn bg-warn/10 p-4 text-sm">
           <div className="mb-1 text-base font-semibold">{t.sync.weakTitle}</div>
           <div className="text-muted">{t.sync.weakBody}</div>

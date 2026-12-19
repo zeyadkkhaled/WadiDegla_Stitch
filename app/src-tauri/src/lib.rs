@@ -4,6 +4,7 @@
 //! background threads; the UI only sends commands and listens to events.
 
 mod jobs;
+mod notify;
 mod preview_worker;
 mod settings;
 
@@ -19,7 +20,6 @@ use panorama_core::sync::Timeline;
 use panorama_core::{calibrate, export, media, prepare, suggest, sync, view};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
-use tauri_plugin_notification::NotificationExt;
 
 use jobs::Queue;
 use preview_worker::{OpenSpec, PreviewWorker};
@@ -324,6 +324,126 @@ async fn probe_files(files: Vec<PathBuf>) -> CmdResult<Vec<media::VideoInfo>> {
     .map_err(err)?
 }
 
+/// Plain-language steps of the prepare job with time-left estimates.
+/// Keys (translated in strings.ts): read, convert, sound, stability.
+struct PrepSteps {
+    rep: jobs::Reporter,
+    steps: Vec<jobs::JobStep>,
+    est: Vec<f64>,
+    why: Option<String>,
+    cur: usize,
+    started: std::time::Instant,
+}
+
+impl PrepSteps {
+    fn new(rep: &jobs::Reporter, est: Vec<f64>, skip_convert: bool, why: Option<String>) -> Self {
+        let steps = ["read", "convert", "sound", "stability"]
+            .iter()
+            .enumerate()
+            .map(|(i, k)| jobs::JobStep {
+                label: k.to_string(),
+                state: if i == 1 && skip_convert { "skipped" } else { "todo" }.into(),
+                progress: 0.0,
+                eta_secs: Some(est[i]),
+            })
+            .collect();
+        Self { rep: rep.clone(), steps, est, why, cur: 0, started: std::time::Instant::now() }
+    }
+    fn enter(&mut self, i: usize) {
+        for (j, s) in self.steps.iter_mut().enumerate() {
+            if j < i && s.state != "skipped" {
+                s.state = "done".into();
+                s.progress = 1.0;
+                s.eta_secs = Some(0.0);
+            }
+        }
+        self.steps[i].state = "now".into();
+        self.cur = i;
+        self.started = std::time::Instant::now();
+        self.progress(0.0, "");
+    }
+    /// Progress within the current step; `stage` = the job list text ("" keeps it).
+    fn progress(&mut self, f: f64, stage: &str) {
+        let i = self.cur;
+        let el = self.started.elapsed().as_secs_f64();
+        let eta = if f > 0.03 { el * (1.0 - f) / f } else { (self.est[i] - el).max(1.0) };
+        self.steps[i].progress = f;
+        self.steps[i].eta_secs = Some(eta);
+        let live = |j: usize, s: &jobs::JobStep| s.state != "skipped" && j > i;
+        let rest: f64 = self.steps.iter().enumerate().filter(|(j, s)| live(*j, s)).map(|(j, _)| self.est[j]).sum();
+        let total: f64 = self.steps.iter().enumerate().filter(|(_, s)| s.state != "skipped").map(|(j, _)| self.est[j]).sum();
+        let done: f64 = self.steps.iter().enumerate().filter(|(j, s)| s.state != "skipped" && *j < i).map(|(j, _)| self.est[j]).sum();
+        let overall = (done + self.est[i] * f) / total.max(1.0);
+        let stage = if stage.is_empty() { self.rep_stage() } else { stage.to_string() };
+        self.rep.update(overall.min(0.99), &stage, None, Some(eta + rest));
+        self.rep.set_steps(self.steps.clone(), self.why.clone());
+    }
+    fn rep_stage(&self) -> String {
+        match self.cur {
+            0 => "Reading the videos",
+            1 => "Converting videos",
+            2 => "Matching the sound",
+            _ => "Checking camera stability",
+        }
+        .into()
+    }
+}
+
+/// Runs `work` while a ticker moves the current step along its estimate (steps
+/// without their own progress).
+fn with_ticker<T>(steps: &std::sync::Arc<Mutex<PrepSteps>>, work: impl FnOnce() -> T) -> T {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (s2, stop2) = (steps.clone(), stop.clone());
+    let h = std::thread::spawn(move || {
+        while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            let mut s = s2.lock().unwrap();
+            let f = (s.started.elapsed().as_secs_f64() / s.est[s.cur].max(1.0)).min(0.95);
+            s.progress(f, "");
+        }
+    });
+    let r = work();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = h.join();
+    r
+}
+
+/// What prepare will do, and why a slow step runs (key for strings.ts):
+/// "fps:<left>:<right>", "hdr:<side>", "size", "join:<side>:<n>".
+fn prepare_plan(left: &[PathBuf], right: &[PathBuf]) -> (bool, Option<String>, f64) {
+    let (Ok(l), Ok(r)) = (prepare::order_files(left), prepare::order_files(right)) else {
+        return (true, None, 600.0);
+    };
+    let (li, ri) = (&l[0].1, &r[0].1);
+    let t = prepare::choose_target(li, ri);
+    let convert = prepare::needs_reencode(li, &t) || prepare::needs_reencode(ri, &t);
+    let dur = |v: &Vec<(PathBuf, media::VideoInfo)>| v.iter().map(|(_, i)| i.duration).sum::<f64>();
+    let d = dur(&l).max(dur(&r));
+    let why = if (li.fps() - ri.fps()).abs() > 0.5 {
+        Some(format!("fps:{:.0}:{:.0}", li.fps(), ri.fps()))
+    } else if li.is_hdr() || ri.is_hdr() {
+        Some(format!("hdr:{}", if li.is_hdr() && ri.is_hdr() { "both" } else if li.is_hdr() { "left" } else { "right" }))
+    } else if convert {
+        Some("size".into())
+    } else if l.len() > 1 || r.len() > 1 {
+        let (side, n) = if l.len() >= r.len() { ("left", l.len()) } else { ("right", r.len()) };
+        Some(format!("join:{side}:{n}"))
+    } else {
+        None
+    };
+    // Rough speed: HDR conversion ~2x real time, SDR ~4x, joining ~40x (both sides).
+    let est = if !convert && l.len() + r.len() == 2 {
+        0.0
+    } else if !convert {
+        2.0 * d / 40.0
+    } else if li.is_hdr() || ri.is_hdr() {
+        2.0 * d / 2.0
+    } else {
+        2.0 * d / 4.0
+    };
+    (!convert && l.len() + r.len() == 2, why, est.max(5.0))
+}
+
 /// Prepare + sync + suggestion as one background job.
 #[tauri::command]
 fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResult<u64> {
@@ -343,6 +463,25 @@ fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResu
             let mut m = lib.load_match(&m.id)?;
             let work = lib.match_dir(&m.id).join("work");
             rep.update(0.01, "Checking videos", None, None);
+            let (skip_convert, why, conv_est) = prepare_plan(&m.left_files, &m.right_files);
+            let dur_est = m
+                .left_files
+                .iter()
+                .chain(&m.right_files)
+                .filter_map(|p| media::probe(p).ok())
+                .map(|i| i.duration)
+                .sum::<f64>()
+                / 2.0;
+            let steps = std::sync::Arc::new(Mutex::new(PrepSteps::new(
+                &rep,
+                vec![3.0, conv_est, 3.0 + dur_est / 150.0, 3.0 + dur_est / 60.0],
+                skip_convert,
+                why,
+            )));
+            steps.lock().unwrap().enter(0);
+            if !skip_convert {
+                steps.lock().unwrap().enter(1);
+            }
             let pair = prepare::prepare_pair(
                 &m.left_files,
                 &m.right_files,
@@ -352,13 +491,9 @@ fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResu
                 },
                 &rep.cancel,
                 |p| {
-                    // Left then right: give each side half of this phase.
-                    let base = if p.stage.contains("right") {
-                        0.36
-                    } else {
-                        0.02
-                    };
-                    rep.update(base + 0.34 * p.fraction, &p.stage, None, None)
+                    // Left then right: each side is half of this step.
+                    let base = if p.stage.contains("right") { 0.5 } else { 0.0 };
+                    steps.lock().unwrap().progress(base + 0.5 * p.fraction, &p.stage)
                 },
             )?;
             let fps = pair.target.fps();
@@ -366,20 +501,20 @@ fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResu
             m.updated = now();
             lib.save_match(&m)?;
 
-            rep.update(0.72, "Syncing cameras by sound", None, None);
-            let s = sync::analyse(&pair.left.path, &pair.right.path, fps)?;
+            steps.lock().unwrap().enter(2);
+            let s = with_ticker(&steps, || sync::analyse(&pair.left.path, &pair.right.path, fps))?;
             m.sync = Some(s.clone());
             m.sync_override = None;
             lib.save_match(&m)?;
 
-            rep.update(0.8, "Looking for kick-off and final whistle", None, None);
+            steps.lock().unwrap().enter(3);
             let tl = Timeline {
                 offset_frames: s.offset_frames,
                 fps,
                 left_duration: pair.left.info.duration,
                 right_duration: pair.right.info.duration,
             };
-            let sug = suggest::suggest(&pair.left.path, &pair.right.path, &tl, &rep.cancel)?;
+            let sug = with_ticker(&steps, || suggest::suggest(&pair.left.path, &pair.right.path, &tl, &rep.cancel))?;
             m.segments = match sug.half_time {
                 Some((a, b)) => vec![
                     Segment {
@@ -399,8 +534,12 @@ fn start_analysis(app: AppHandle, state: State<AppState>, id: String) -> CmdResu
             m.suggestion = Some(sug);
             // Thumbnail from the left camera, middle of the match.
             let thumb = lib.match_dir(&m.id).join("thumb.jpg");
-            if let Ok(img) =
-                media::grab_frame(&pair.left.path, tl.to_left(tl.duration() / 2.0), 480)
+            let mid = m
+                .suggestion
+                .as_ref()
+                .map(|sg| suggest::steady_point(sg, tl.duration() / 2.0, 1.0, 0.0, tl.duration()))
+                .unwrap_or(tl.duration() / 2.0);
+            if let Ok(img) = media::grab_frame(&pair.left.path, tl.to_left(mid), 480)
             {
                 let _ = img.save(&thumb);
                 m.thumbnail = Some(thumb);
@@ -500,6 +639,73 @@ async fn camera_frames(
         right,
         duration: tl.duration(),
     })
+}
+
+/// Prepared video of one side ("left" | "right") and its length.
+fn side_video(state: &AppState, id: &str, side: &str) -> anyhow::Result<(PathBuf, f64)> {
+    let m = state.library()?.load_match(id)?;
+    if m.prepared_missing() {
+        anyhow::bail!(WORK_GONE);
+    }
+    let p = m
+        .prepared
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("videos are not prepared yet"))?;
+    let s = if side == "right" { &p.right } else { &p.left };
+    Ok((s.path.clone(), s.info.duration))
+}
+
+#[derive(Serialize)]
+struct SideFrame {
+    image: String,
+    duration: f64,
+}
+
+/// One camera's frame at its own video time `t` (manual sync: each side scrubs on its own).
+#[tauri::command]
+async fn side_frame(state: State<'_, AppState>, id: String, side: String, t: f64, width: u32) -> CmdResult<SideFrame> {
+    let (path, duration) = side_video(&state, &id, &side).map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine;
+        let img = media::grab_frame(&path, t.clamp(0.0, (duration - 0.05).max(0.0)), width).map_err(err)?;
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 82)
+            .encode_image(&img)
+            .map_err(err)?;
+        Ok(SideFrame {
+            image: format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)),
+            duration,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Sound loudness around `start .. start + secs` of one side, as `n` peaks (0..1,
+/// scaled to the loudest in the window), to spot a clap or a whistle.
+#[tauri::command]
+async fn audio_peaks(state: State<'_, AppState>, id: String, side: String, start: f64, secs: f64, n: usize) -> CmdResult<Vec<f32>> {
+    let (path, _) = side_video(&state, &id, &side).map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let n = n.clamp(16, 2000);
+        let pcm = media::extract_audio_pcm(&path, 8000, start.max(0.0), Some(secs.max(0.1))).map_err(err)?;
+        // Window starts before 0: pad so the peaks stay aligned with time.
+        let pad = ((-start).max(0.0) * 8000.0) as usize;
+        let total = (secs * 8000.0) as usize;
+        let per = (total / n).max(1);
+        let mut out = vec![0f32; n];
+        for (i, v) in out.iter_mut().enumerate() {
+            let a = (i * per).saturating_sub(pad);
+            let b = ((i + 1) * per).saturating_sub(pad).min(pcm.len());
+            if (i + 1) * per > pad && a < b {
+                *v = pcm[a..b].iter().map(|x| x.unsigned_abs()).max().unwrap_or(0) as f32;
+            }
+        }
+        let max = out.iter().cloned().fold(1.0, f32::max);
+        Ok(out.into_iter().map(|v| v / max).collect())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[derive(Deserialize)]
@@ -685,8 +891,23 @@ fn lens_default(model: Option<String>, width: u32, height: u32) -> Option<LensCh
         .or_else(|| lens::default_preset(width, height))
 }
 
+/// The whole lens database for the picker (brand -> model -> lens).
 #[tauri::command]
-fn lens_choose(candidate: LensCandidate, width: u32, height: u32) -> CmdResult<LensChoice> {
+async fn lens_catalog(width: u32, height: u32) -> CmdResult<Vec<lens::CatalogEntry>> {
+    tauri::async_runtime::spawn_blocking(move || lens::catalog(width, height)).await.map_err(err)
+}
+
+#[tauri::command]
+fn lens_choose(state: State<AppState>, candidate: LensCandidate, width: u32, height: u32) -> CmdResult<LensChoice> {
+    {
+        // "Recently used" at the top of the picker.
+        let mut s = state.settings.lock().unwrap();
+        let key = format!("{}|{}", candidate.camera, candidate.lens);
+        s.recent_lenses.retain(|k| *k != key);
+        s.recent_lenses.insert(0, key);
+        s.recent_lenses.truncate(6);
+        let _ = s.save(&state.settings_path);
+    }
     let p = lens::load(&candidate).map_err(err)?;
     Ok(LensChoice {
         params: lens::scale_to(&p, width, height),
@@ -1315,8 +1536,17 @@ async fn timeline_thumbnails(
     }
     let (tl, _, _) = timeline_of(&m).map_err(err)?;
     let n = count.clamp(2, 60);
+    let slot = tl.duration() / n as f64;
     for i in 0..n {
-        let t = tl.duration() * (i as f64 + 0.5) / n as f64;
+        let t = slot * (i as f64 + 0.5);
+        // Skip a bump / re-aim if a clear moment is inside this thumbnail's slot.
+        let t = match &m.suggestion {
+            Some(sg) if sg.events.iter().any(|e| t >= e.0 - 1.0 && t <= e.1 + 1.0) => {
+                let c = suggest::steady_point(sg, t, 0.5, slot * i as f64, slot * (i + 1) as f64);
+                if (c - t).abs() < slot { c } else { t }
+            }
+            _ => t,
+        };
         let f = stitched_frame(
             state.clone(),
             PreviewReq {
@@ -1371,6 +1601,9 @@ struct ExportOpts {
     quality: String,
     /// Draft: only the first N seconds of each part (quick check).
     preview_secs: Option<f64>,
+    /// Preview start chosen by the analyst (timeline s); default: a steady part.
+    #[serde(default)]
+    preview_at: Option<f64>,
     /// Broadcast camera options.
     #[serde(default)]
     broadcast_opts: panorama_core::broadcast::BroadcastOptions,
@@ -1522,8 +1755,15 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
         m.segments.clone()
     };
     if let Some(p) = opts.preview_secs {
-        for s in &mut segments {
-            s.end = s.end.min(s.start + p);
+        // Start on a steady part, clear of bumps / re-aims (or where the analyst put it).
+        for (i, s) in segments.iter_mut().enumerate() {
+            let at = match (i, opts.preview_at, &m.suggestion) {
+                (0, Some(t), _) => t.clamp(s.start, s.end),
+                (_, _, Some(sug)) => suggest::steady_point(sug, s.start, p, s.start, s.end),
+                _ => s.start,
+            };
+            s.start = at;
+            s.end = s.end.min(at + p);
         }
     }
     let base = sanitize_filename(&format!(
@@ -1631,7 +1871,6 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
         let lib2 = Library::open(lib.root.clone()).map_err(err)?;
         let mid = m.id.clone();
         let title = format!("{label}{clip_sfx} - {}", m.name);
-        let label_s = label.to_string();
         let mode_s = if mode == ViewMode::FullPitch {
             "full_pitch"
         } else {
@@ -1697,13 +1936,6 @@ fn start_export(app: AppHandle, state: State<AppState>, opts: ExportOpts) -> Cmd
                         Err(e) => log::warn!("could not remove working files of {mid}: {e}"),
                     }
                 }
-                let _ = rep
-                    .app()
-                    .notification()
-                    .builder()
-                    .title("Export finished")
-                    .body(format!("{label_s} video for {} is ready.", m.name))
-                    .show();
                 log::info!(
                     "export done: {} ({} frames, {:.1} fps, {})",
                     res.output.display(),
@@ -2469,10 +2701,8 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
     if test_profile.is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
+            // Second launch, a clicked notification (Windows) or the login item: show the window.
+            notify::show_main(app);
         }));
     }
     builder
@@ -2481,6 +2711,11 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::Focused(true) = e {
+                notify::brought_forward(w.app_handle());
+            }
+        })
         .setup(move |app| {
             let (cfg, logs) = match &test_profile {
                 Some(p) => (p.join("config"), p.join("logs")),
@@ -2580,6 +2815,7 @@ pub fn run() {
             lens_search,
             lens_default,
             lens_choose,
+            lens_catalog,
             list_venues,
             get_venue,
             use_venue,
@@ -2613,6 +2849,9 @@ pub fn run() {
             install_update,
             install_location,
             move_to_applications,
+            notify::take_pending_open,
+            side_frame,
+            audio_peaks,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Panorama Studio");

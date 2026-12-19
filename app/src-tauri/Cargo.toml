@@ -1,6 +1,6 @@
 [package]
 name = "panorama-studio"
-version = "0.3.9"
+version = "0.4.0"
 description = "Panorama Studio - stitch two phone recordings into one full-pitch video"
 edition.workspace = true
 rust-version.workspace = true
@@ -38,6 +38,7 @@ serde_json = "1"
 anyhow = "1"
 log = "0.4"
 base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 dirs = "6"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "tracing-log", "fmt"] }

@@ -5,6 +5,7 @@ import { useStore } from "../store";
 import { AudioLines, Check, Download, Film, MapPin, Scissors } from "lucide-react";
 import { ErrorBox, GazelleLoader, ProgressBar, Spinner } from "../components/ui";
 import StepVideos from "../steps/StepVideos";
+import PrepareProgress from "../components/PrepareProgress";
 import StepSync from "../steps/StepSync";
 import StepVenue from "../steps/StepVenue";
 import StepTrim from "../steps/StepTrim";
@@ -94,7 +95,7 @@ export default function MatchPage({ id, initialStep }: { id: string; initialStep
             <GazelleLoader label={running.title} size={28} />
             <span className="text-muted">{running.stage}</span>
           </div>
-          <ProgressBar value={running.progress} />
+          {running.kind === "prepare" && running.steps?.length ? <PrepareProgress job={running} /> : <ProgressBar value={running.progress} />}
           <div className="mt-2 text-xs text-muted">{t.sync.preparing}</div>
         </div>
       )}

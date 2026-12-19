@@ -705,3 +705,18 @@ free, D: 63 GB free.
   `scripts/split-yolo-head.py` (CI, macos-arm64; verified identical to the full model), engine patch 11 runs the
   backbone on Core ML and the head on the CPU. Local split test (CPU): 6 vs 6 detections, identical. CI ai-check
   now uses test photos with people (bus.jpg, zidane.jpg; >= 3 detections required). Notes: macOS 14.4+ recommended.
+
+# v0.4.0-beta.1 - manual sync, notifications, prepare progress, lens picker, steady previews
+- Sync: "Fix sync by hand" (`ManualSync.tsx`): per-side frame (`side_frame`, ffmpeg seek on the prepared file),
+  scrubber, frame/second buttons, arrow keys (Shift = 1 s), 10 s sound waveform (`audio_peaks`, 8 kHz peaks).
+  Offset = round((t_right - t_left) * fps) -> existing sync override. Opens by itself < 40 %, hint at 40-70 %.
+- Notifications (`notify.rs`): the job worker calls `job_ended` for prepare/export (done/failed) and
+  calibration > 30 s; sound optional; `request_user_attention` when unfocused; a click (focus / single-instance)
+  opens that match (`take_pending_open`). Mac: explanation before `requestPermission`. Settings: notify + sound.
+- Prepare steps: read -> convert (or "not needed") -> sound -> stability, each with time left (ffmpeg progress
+  or an estimate ticker) + total; "why" key from the probe (fps / HDR / size / joined files) -> strings.ts.
+- Venue: phone rows always visible ("not sure" highlighted when calibration was unsure); `lens_catalog` = whole
+  database (8188 phone+lens entries, 214 brands, kind by name / focal length); recently used in settings;
+  changing it on a calibrated venue starts calibration again.
+- `suggest::steady_point`: steady part, 1 s clear of bumps/re-aims; used for test/broadcast previews (export
+  `preview_at` override), venue/framing/sync previews, the match thumbnail and timeline thumbnails. 48 unit tests.
